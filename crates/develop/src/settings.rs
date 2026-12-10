@@ -270,11 +270,18 @@ pub struct Profile {
     /// settings without it keep their JSON (and hash).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub camera_local_tone: bool,
+    /// BASE1 (temporary, see upstream #3992/#1371 area; drop when fixed upstream): a raw whose look is fitted to its
+    /// camera JPEG renders on one fixed, scene-referred tone curve close to Adobe Standard's default rendering
+    /// ([`crate`] users: `lightcraft_pipeline::tone::standard_base_tone`) instead of the curve and chroma fitted to
+    /// that JPEG, so presets made in Camera Raw start where they were tuned. Process V5 on; omitted when off, so
+    /// settings without it keep their JSON (and hash).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub standard_base: bool,
 }
 
 impl Default for Profile {
     fn default() -> Self {
-        Self { id: "lc.color".into(), amount: 100.0, camera_local_tone: false }
+        Self { id: "lc.color".into(), amount: 100.0, camera_local_tone: false, standard_base: false }
     }
 }
 

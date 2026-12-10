@@ -494,6 +494,11 @@ pub fn base_tone(s: &DevelopSettings, info: &SourceInfo, peak: f32) -> ToneMap {
         | Process::V15
         | Process::V16
         | Process::V17 => match info.camera_tone.as_ref().filter(|_| info.raw) {
+            // BASE1 (temporary, see upstream #3992/#1371 area; drop when fixed upstream): the fixed Adobe-like curve
+            // in place of the one fitted to the camera JPEG; not ProRAW (its tone follows Lightroom's own chain)
+            Some(curve) if s.profile.standard_base && info.proraw.is_none() => {
+                ToneMap::camera_rolloff_hdr(&crate::base1::standard_base_tone(curve), 0.0, l.whites, 0.0, peak)
+            }
             Some(curve) => ToneMap::camera_rolloff_hdr(curve, 0.0, l.whites, 0.0, peak),
             None if info.raw => ToneMap::rolloff_hdr(l.contrast, l.whites, l.blacks, peak),
             None => ToneMap::display_hdr(l.contrast, l.whites, l.blacks, peak),
