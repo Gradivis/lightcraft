@@ -835,6 +835,10 @@ fn mixer_neutral_pick_says_how_much_darker_when_it_scales_down() {
     // a warm white balance on the raw demo photo pushes its bright spots far enough apart in the
     // channels that a pick cannot stay inside ±200 % — the infrared situation
     s.execute("develop.wb", &json!({"mode": "custom", "temp": 2000.0, "tint": 0.0})).unwrap();
+    // LightTable fork (GAM1): a saturated spot past the peak keeps its chroma and renders darker than a grey of its
+    // luminance, so the spot is measured below the peak, where render brightness follows the mixer's
+    const EV: f64 = -2.0;
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": EV})).unwrap();
     let d = s.develop_of(id).unwrap_or_default();
     let src = s.source_now(id, SourceLevel::Thumb).unwrap();
     let o = src.oriented(d.orientation);
@@ -886,7 +890,7 @@ fn mixer_neutral_pick_says_how_much_darker_when_it_scales_down() {
     assert!(scaled < 1.0, "this pick has to scale down: {r}");
     let darker = r["darker"].as_f64().unwrap_or(0.0);
     assert!((darker - -scaled.log2()).abs() < 1e-9, "{darker} vs log2(1/{scaled})");
-    assert_eq!(active_dev(&s).light.exposure, 0.0, "Exposure is the photographer's: untouched");
+    assert_eq!(active_dev(&s).light.exposure, EV, "Exposure is the photographer's: untouched");
 
     // darker, and neutral
     let after = render_luma(&mut s);
@@ -896,7 +900,7 @@ fn mixer_neutral_pick_says_how_much_darker_when_it_scales_down() {
     assert!(c[0].abs_diff(c[1]).max(c[1].abs_diff(c[2])) <= 3, "and it is neutral: {c:?}");
 
     // the message's advice: raising Exposure by `darker` brings the spot's brightness back
-    s.execute("develop.set", &json!({"control": "light.exposure", "value": darker})).unwrap();
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": EV + darker})).unwrap();
     let raised = render_luma(&mut s);
     assert!((raised - before).abs() <= 2.0, "Exposure +{darker:.2} gives the brightness back: {before} -> {raised}");
 
@@ -905,7 +909,7 @@ fn mixer_neutral_pick_says_how_much_darker_when_it_scales_down() {
     s.execute("edit.undo", &json!({})).unwrap();
     let d = active_dev(&s);
     assert_eq!(d.channel_mixer, lightcraft_develop::ChannelMixer::default());
-    assert_eq!(d.light.exposure, 0.0);
+    assert_eq!(d.light.exposure, EV);
     let undone = render_luma(&mut s);
     assert!((undone - before).abs() <= 1.0, "the render is back to where it was: {before} -> {undone}");
 }
