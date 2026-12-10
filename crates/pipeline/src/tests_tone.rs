@@ -420,3 +420,25 @@ fn exposure_keeps_the_highlights_the_generic_curve_recorded() {
         assert_eq!(v2.apply(y), v3.apply(y), "{y}");
     }
 }
+
+/// TONE1 (temporary, upstream #1371, drop when fixed upstream): a low-key raw's brightest tones sit
+/// below −1 EV over grey, where Highlights' scene weight is 0, so ±100 did nothing there. They are
+/// also weighted by how bright they render now; the dark ground stays where it was.
+#[test]
+fn tone1_highlights_move_a_low_key_raws_brightest_tones() {
+    // a camera curve that lifts the low tones as the 5D Mark III's does: scene 0.07 (−1.4 EV) at 8-bit 157
+    let knots = std::array::from_fn(|i| {
+        let x = 0.003 * 1.18f32.powi(i as i32);
+        [x, 1.0 - (-6.0 * x).exp()]
+    });
+    let info = SourceInfo { raw: true, camera_tone: crate::tone::CameraTone::new(knots), ..SourceInfo::default() };
+    let src = Rgb32f::from_fn(W, H, |x, _| if x < W / 2 { [0.07; 3] } else { [0.004; 3] });
+    let shot = |hl: f64| render(&src, &info, &with_on(Process::LATEST, "light.highlights", hl), &RenderRequest::fit(W, H)).image;
+    let (plain, down, up) = (shot(0.0), shot(-100.0), shot(100.0));
+    let (lit, dark) = ((40, 540), (700, 1160));
+    let (b0, bd, bu) = (stats(&plain, lit.0, lit.1).0, stats(&down, lit.0, lit.1).0, stats(&up, lit.0, lit.1).0);
+    assert!(bd < b0 - 12.0, "highlights −100: {bd} vs {b0}");
+    assert!(bu > b0 + 8.0, "highlights +100: {bu} vs {b0}");
+    let (d0, dd) = (stats(&plain, dark.0, dark.1).0, stats(&down, dark.0, dark.1).0);
+    assert!((dd - d0).abs() < 1.5, "dark ground {dd} vs {d0}");
+}
