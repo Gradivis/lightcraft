@@ -807,6 +807,38 @@ fn clipped_highlights_stay_neutral_on_both() {
     }
 }
 
+/// GAM1 (temporary, see upstream #3992 area; drop when fixed upstream): bright LED reds past the display peak keep
+/// their chroma on process V5 on (their green and blue are no longer lifted towards their luminance), V4 keeps the
+/// old map, and the GPU agrees with the CPU on both.
+#[test]
+fn gam1_bright_led_reds_keep_their_chroma_on_both() {
+    if !gpu() {
+        return;
+    }
+    // exposure rising left to right over 5 EV: an LED red, an orange and a pale sky blue
+    let src = Arc::new(Rgb32f::from_fn(320, 240, |x, y| {
+        let e = 2f32.powf(x as f32 / 64.0 - 2.0);
+        match y / 80 {
+            0 => [0.5 * e, 0.03 * e, 0.012 * e],
+            1 => [0.45 * e, 0.2 * e, 0.02 * e],
+            _ => [0.4 * e, 0.42 * e, 0.5 * e],
+        }
+    }));
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let req = RenderRequest::fit(320, 240);
+    let v5 = DevelopSettings::default();
+    let v4 = DevelopSettings { process: Process::V4.version(), ..Default::default() };
+    check("gam1 LED reds, latest", &src, &info, &v5, &req);
+    check("gam1 LED reds, V4", &src, &info, &v4, &req);
+    let green_over_red = |s: &DevelopSettings| {
+        let p = render(&src, &info, s, &req).image.get(200, 40);
+        assert!(p[0] > 200, "{p:?}");
+        f32::from(p[1]) / f32::from(p[0])
+    };
+    let (new, old) = (green_over_red(&v5), green_over_red(&v4));
+    assert!(new < 0.75 * old, "G/R latest {new} vs V4 {old}");
+}
+
 /// Black pixels have no hue. The GPU's `atan2(0, 0)` is undefined (NaN on some GPUs), which made
 /// every exactly black pixel NaN once a colour tool ran, and a lightening vignette then showed it:
 /// the CPU lifted the black corners, the GPU left them black.

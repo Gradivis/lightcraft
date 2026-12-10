@@ -285,6 +285,10 @@ pub struct FinishParams {
     /// TONE1 (temporary, upstream #1371, drop when fixed upstream): Highlights also weighted by how bright the base
     /// renders ([`tone1_display_weight`]); process V5 on, not on Apple ProRAW.
     pub tone1_hl: bool,
+    /// GAM1 (temporary, see upstream #3992 area; drop when fixed upstream): bright saturated colours past the display
+    /// peak or outside the output gamut keep their chroma and give up luminance instead ([`gam1_highlight`],
+    /// [`gam1_gamut`]); process V5 on, not on Apple ProRAW.
+    pub gam1: bool,
     pub sh: f32,
     pub clar: f32,
     pub tex: f32,
@@ -374,6 +378,7 @@ impl FinishParams {
             proof: None,
             hl: if proraw.is_some() { 0.0 } else { (s.light.highlights / 100.0) as f32 },
             tone1_hl: proraw.is_none() && s.process.process() >= Process::V5,
+            gam1: proraw.is_none() && s.process.process() >= Process::V5,
             sh: if proraw.is_some() { 0.0 } else { tone_slider(s.light.shadows, SHADOWS_EASE, s.process.process()) },
             proraw,
             lr_hs,
@@ -630,7 +635,7 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             // Lightroom's chain (per channel, with its Highlights / Shadows)
             let mut d = match &fp.proraw {
                 Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base),
-                None => luminance_tone(&fp.tone, c, peak),
+                None => luminance_tone(&fp.tone, c, peak, fp.gam1),
             };
 
             // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
@@ -680,7 +685,10 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 }
                 Some(pp) => {
                     let q0 = mul3(&pp.to_proof, d);
-                    let (q, t) = gamut_map_to(q0, pp.luma, peak);
+                    let (mut q, t) = gamut_map_to(q0, pp.luma, peak);
+                    if fp.gam1 {
+                        q = gam1_gamut(q0, pp.luma, peak);
+                    }
                     if pp.dest_warning && out_of_gamut(q0, t) {
                         warn = Some(crate::output::PROOF_DEST_WARNING);
                     }
@@ -688,7 +696,10 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 }
                 None => mul3(to_out, d),
             };
-            let (mapped, t) = gamut_map_to(r, *out_luma, peak);
+            let (mut mapped, t) = gamut_map_to(r, *out_luma, peak);
+            if fp.gam1 {
+                mapped = gam1_gamut(r, *out_luma, peak);
+            }
             if fp.proof.as_ref().is_some_and(|pp| pp.display_warning) && warn.is_none() && out_of_gamut(r, t) {
                 warn = Some(crate::output::PROOF_DISPLAY_WARNING);
             }
@@ -847,7 +858,7 @@ fn adjust_scene_pixel(p: &Prepared, fp: &FinishParams, index: usize, raw: [f32; 
 }
 
 /// The tone map on luminance, with the curve's chroma scale and desaturation above `peak`.
-fn luminance_tone(tone: &ToneMap, c: [f32; 3], peak: f32) -> [f32; 3] {
+fn luminance_tone(tone: &ToneMap, c: [f32; 3], peak: f32, gam1: bool) -> [f32; 3] {
     let yl = luminance_2020(c);
     let o = tone.apply(yl);
     let mut d = if yl > 1e-9 { c.map(|v| v * o / yl) } else { [0.0; 3] };
@@ -855,12 +866,57 @@ fn luminance_tone(tone: &ToneMap, c: [f32; 3], peak: f32) -> [f32; 3] {
     if k != 1.0 {
         d = d.map(|v| o + (v - o) * k);
     }
+    if gam1 {
+        return gam1_highlight(d, o, peak);
+    }
     let mx = d[0].max(d[1]).max(d[2]);
     if mx > peak {
         let t = ((mx - peak) / (mx - o).max(1e-6)).clamp(0.0, 1.0);
         d = d.map(|v| v + (o - v) * t);
     }
     d
+}
+
+/// GAM1: how saturated `d` is for the soft clip, 0 (saturation `(max - min) / max` up to 0.5: the old behaviour) to 1
+/// (0.9 and over: chroma kept).
+#[inline]
+fn gam1_saturated(d: [f32; 3]) -> f32 {
+    let mx = d[0].max(d[1]).max(d[2]);
+    if mx <= 0.0 {
+        return 0.0;
+    }
+    smooth(0.5, 0.9, (mx - d[0].min(d[1]).min(d[2]).max(0.0)) / mx)
+}
+
+/// GAM1 (temporary, see upstream #3992 area; drop when fixed upstream): fit `d` under `peak`. A saturated colour past
+/// the peak is scaled down to it (its channel ratios, so hue and saturation, kept; its luminance gives way); a pale one
+/// is still desaturated towards its luminance `o` at constant luminance, as before (a bright sky still whitens); in
+/// between they blend by [`gam1_saturated`]. A colour more than 1 EV past the peak goes back to the old desaturation,
+/// fully by 3 EV, so light sources still burn out to white. Nothing at or under the peak changes.
+#[inline]
+pub fn gam1_highlight(d: [f32; 3], o: f32, peak: f32) -> [f32; 3] {
+    let mx = d[0].max(d[1]).max(d[2]);
+    if mx <= peak {
+        return d;
+    }
+    let o = o.clamp(0.0, peak);
+    let t = ((mx - peak) / (mx - o).max(1e-6)).clamp(0.0, 1.0);
+    let x = mx / peak;
+    let a = gam1_saturated(d) * (1.0 - smooth(1.0, 3.0, x.log2()));
+    std::array::from_fn(|i| {
+        let old = d[i] + (o - d[i]) * t;
+        old + (d[i] / x - old) * a
+    })
+}
+
+/// GAM1 (temporary, see upstream #3992 area; drop when fixed upstream): the output gamut map. A channel below zero is
+/// still brought in along the line to the colour's luminance (any hue-keeping move to the gamut edge lands on the same
+/// chromaticity, so only its luminance is free); the peak is then fitted by [`gam1_highlight`] instead of
+/// [`gamut_map_to`]'s desaturation towards luminance, which halved an LED red's chroma and lifted its green and blue.
+#[inline]
+pub fn gam1_gamut(r: [f32; 3], luma: [f32; 3], peak: f32) -> [f32; 3] {
+    let (q, _) = gamut_map_to(r, luma, f32::INFINITY);
+    gam1_highlight(q, luma[0] * q[0] + luma[1] * q[1] + luma[2] * q[2], peak)
 }
 
 /// Apple ProRAW's tone in Lightroom's chain on scene-linear `c` ([`crate::proraw::ProRawMap`]),
@@ -1227,6 +1283,32 @@ mod tests {
         assert!(r_edge[0] > r_edge[1] && r_edge[0] > r_edge[2]);
         assert!(g_edge[1] > g_edge[0] && g_edge[1] > g_edge[2]);
         assert!(b_edge[2] > b_edge[0] && b_edge[2] > b_edge[1]);
+    }
+
+    /// GAM1 (temporary, see upstream #3992 area; drop when fixed upstream): an LED red past the peak keeps its channel
+    /// ratios (its chroma; its luminance gives way) where the old map lifted its green and blue towards its luminance,
+    /// and a pale sky past the peak still whitens exactly as before.
+    #[test]
+    fn gam1_keeps_a_saturated_reds_chroma_and_whitens_a_pale_sky() {
+        let luma = [0.2126, 0.7152, 0.0722];
+        let red = [1.5, 0.08, 0.06];
+        let new = gam1_gamut(red, luma, 1.0);
+        let (old, _) = gamut_map_to(red, luma, 1.0);
+        assert!(new.iter().all(|&c| (0.0..=1.0).contains(&c)), "{new:?}");
+        assert!((new[1] / new[0] - red[1] / red[0]).abs() < 1e-4, "{new:?}");
+        assert!(old[1] / old[0] > 3.0 * new[1] / new[0], "old {old:?} new {new:?}");
+
+        let sky = [1.05, 1.08, 1.2];
+        let y = luma[0] * sky[0] + luma[1] * sky[1] + luma[2] * sky[2];
+        let (old, _) = gamut_map_to(sky, luma, 1.0);
+        let new = gam1_gamut(sky, luma, 1.0);
+        assert!((0..3).all(|i| (new[i] - old[i]).abs() < 1e-5), "old {old:?} new {new:?} (luminance {y})");
+
+        // in gamut and unsaturated: untouched
+        assert_eq!(gam1_highlight([0.6, 0.5, 0.4], 0.5, 1.0), [0.6, 0.5, 0.4]);
+        // far past the peak (a light source): back to the old whitening
+        let lamp = gam1_highlight([12.0, 0.6, 0.3], 3.0, 1.0);
+        assert!(lamp.iter().all(|&c| (c - 1.0).abs() < 1e-4), "{lamp:?}");
     }
 
     #[test]

@@ -615,6 +615,35 @@ fn gamut_apply(r: vec3<f32>, luma: vec3<f32>, tg: f32, top: f32) -> vec3<f32> {
     return r;
 }
 
+// GAM1 (temporary, see upstream #3992 area; drop when fixed upstream): `finish::gam1_saturated` ...
+fn gam1_saturated(d: vec3<f32>) -> f32 {
+    let mx = max(d.x, max(d.y, d.z));
+    if (mx <= 0.0) {
+        return 0.0;
+    }
+    return sstep(0.5, 0.9, (mx - max(min(d.x, min(d.y, d.z)), 0.0)) / mx);
+}
+
+// ... `finish::gam1_highlight`, the fit under the peak (a saturated colour gives up luminance, not chroma) ...
+fn gam1_highlight(d: vec3<f32>, o: f32, top: f32) -> vec3<f32> {
+    let mx = max(d.x, max(d.y, d.z));
+    if (mx <= top) {
+        return d;
+    }
+    let oc = clamp(o, 0.0, top);
+    let t = clamp((mx - top) / max(mx - oc, 1e-6), 0.0, 1.0);
+    let x = mx / top;
+    let a = gam1_saturated(d) * (1.0 - sstep(1.0, 3.0, log2(x)));
+    let old = d + (oc - d) * t;
+    return old + (d / x - old) * a;
+}
+
+// ... and `finish::gam1_gamut`, the output gamut map: negatives as before, the peak by `gam1_highlight`.
+fn gam1_gamut(r: vec3<f32>, luma: vec3<f32>, top: f32) -> vec3<f32> {
+    let q = gamut_apply(r, luma, gamut_scale(r, luma, 3.0e38), 3.0e38);
+    return gam1_highlight(q, dot(luma, q), top);
+}
+
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = pu(F_W);
@@ -803,10 +832,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (k != 1.0) {
             d = vec3<f32>(o) + (d - vec3<f32>(o)) * k;
         }
-        let mx = max(d.x, max(d.y, d.z));
-        if (mx > peak) {
-            let t = clamp((mx - peak) / max(mx - o, 1e-6), 0.0, 1.0);
-            d = d + (o - d) * t;
+        if (pu(F_GAM1) != 0u) {
+            d = gam1_highlight(d, o, peak);
+        } else {
+            let mx = max(d.x, max(d.y, d.z));
+            if (mx > peak) {
+                let t = clamp((mx - peak) / max(mx - o, 1e-6), 0.0, 1.0);
+                d = d + (o - d) * t;
+            }
         }
     }
 
@@ -873,7 +906,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (pu(F_PROOF_DEST_WARN) != 0u && out_of_gamut(q0, tq)) {
             warn = 1u;
         }
-        r = mul3(mat_at(F_PROOF_OUT), gamut_apply(q0, vec3<f32>(pf(F_PROOF_Y), pf(F_PROOF_Y + 1u), pf(F_PROOF_Y + 2u)), tq, peak));
+        if (pu(F_GAM1) != 0u) {
+            r = mul3(mat_at(F_PROOF_OUT), gam1_gamut(q0, vec3<f32>(pf(F_PROOF_Y), pf(F_PROOF_Y + 1u), pf(F_PROOF_Y + 2u)), peak));
+        } else {
+            r = mul3(mat_at(F_PROOF_OUT), gamut_apply(q0, vec3<f32>(pf(F_PROOF_Y), pf(F_PROOF_Y + 1u), pf(F_PROOF_Y + 2u)), tq, peak));
+        }
     } else {
         r = mul3(mat_at(F_OUT_M), d);
     }
@@ -882,7 +919,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (pu(F_PROOF) != 0u && pu(F_PROOF_DISP_WARN) != 0u && warn == 0u && out_of_gamut(r, tg)) {
         warn = 2u;
     }
-    r = gamut_apply(r, oy, tg, peak);
+    if (pu(F_GAM1) != 0u) {
+        r = gam1_gamut(r, oy, peak);
+    } else {
+        r = gamut_apply(r, oy, tg, peak);
+    }
 
     // --- encode, curves, grain
     var e = vec3<f32>(encode_srgb(r.x), encode_srgb(r.y), encode_srgb(r.z));

@@ -155,6 +155,8 @@ const FIELDS: &[(&str, usize)] = &[
     ("DEEP", 1),
     // TONE1 (temporary, upstream #1371, drop when fixed upstream): `FinishParams::tone1_hl`
     ("TONE1_HL", 1),
+    // GAM1 (temporary, see upstream #3992 area; drop when fixed upstream): `FinishParams::gam1`
+    ("GAM1", 1),
 ];
 
 /// `(name, index)` of every field (for the WGSL constants).
@@ -431,6 +433,7 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     p.f("SHADOW_TINT", fp.shadow_tint);
     p.fs("OUT_M", fp.to_out.as_flattened());
     p.fs("OUT_Y", &fp.out_luma);
+    p.b("GAM1", fp.gam1);
     let (trc, gamma) = fp.out_trc.code();
     p.u("OUT_TRC", trc);
     p.f("OUT_GAMMA", gamma);
