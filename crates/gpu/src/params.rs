@@ -153,6 +153,8 @@ const FIELDS: &[(&str, usize)] = &[
     // a float render (`finish_deep`): the exact sRGB curve, and three words per pixel in `out`, each
     // a linear value with `DEEP_WRITTEN` set
     ("DEEP", 1),
+    // TONE1 (temporary, upstream #1371, drop when fixed upstream): `FinishParams::tone1_hl`
+    ("TONE1_HL", 1),
 ];
 
 /// `(name, index)` of every field (for the WGSL constants).
@@ -364,6 +366,7 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     p.f("AIR", fp.air);
     p.f("AIR_PRE", fp.air_pre);
     p.f("HL", fp.hl);
+    p.b("TONE1_HL", fp.tone1_hl);
     p.f("SH", fp.sh);
     p.f("CLAR", fp.clar);
     p.f("TEX", fp.tex);

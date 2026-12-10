@@ -282,6 +282,9 @@ pub struct FinishParams {
     /// Soft proofing (the GPU kernel reads the same parameters).
     pub proof: Option<crate::output::ProofParams>,
     pub hl: f32,
+    /// TONE1 (temporary, upstream #1371, drop when fixed upstream): Highlights also weighted by how bright the base
+    /// renders ([`tone1_display_weight`]); process V5 on, not on Apple ProRAW.
+    pub tone1_hl: bool,
     pub sh: f32,
     pub clar: f32,
     pub tex: f32,
@@ -370,6 +373,7 @@ impl FinishParams {
             out_trc: space.trc(),
             proof: None,
             hl: if proraw.is_some() { 0.0 } else { (s.light.highlights / 100.0) as f32 },
+            tone1_hl: proraw.is_none() && s.process.process() >= Process::V5,
             sh: if proraw.is_some() { 0.0 } else { tone_slider(s.light.shadows, SHADOWS_EASE, s.process.process()) },
             proraw,
             lr_hs,
@@ -887,7 +891,7 @@ fn local_tone_delta(p: &Prepared, fp: &FinishParams, index: usize, base: f32, l1
     let (highlights, shadows) = (fp.hl + l_hl, fp.sh + l_sh);
     if highlights != 0.0 || shadows != 0.0 {
         let shadow_weight = 1.0 - smooth(-4.8, 0.3, base);
-        let highlight_weight = smooth(-1.0, 2.8, base);
+        let highlight_weight = smooth(-1.0, 2.8, base).max(tone1_display_weight(fp, base));
         delta += shadows * 1.7 * shadow_weight * shadow_weight.sqrt() + highlights * 1.7 * highlight_weight;
     }
     if l_wh != 0.0 {
@@ -936,6 +940,18 @@ fn local_tone_delta(p: &Prepared, fp: &FinishParams, index: usize, base: f32, l1
         delta -= l_noise.clamp(-1.0, 1.0) * 0.9 * detail * (1.0 - smooth(0.1, 0.5, detail.abs()));
     }
     delta
+}
+
+/// TONE1 (temporary, upstream #1371, drop when fixed upstream): Highlights also weighted by how bright the base renders
+/// (its tone-mapped luminance, sRGB-encoded), so a low-key frame's highlights, below -1 EV over grey where the scene
+/// weight above is 0, still move. Only where [`FinishParams::tone1_hl`] says so: V1 to V4 keep their look, and Apple
+/// ProRAW's Highlights follow Lightroom's own chain.
+#[inline]
+fn tone1_display_weight(fp: &FinishParams, base: f32) -> f32 {
+    if !fp.tone1_hl {
+        return 0.0;
+    }
+    smooth(0.35, 0.9, linear_to_srgb(fp.tone.apply(crate::tone::GREY * base.exp2()).min(1.0)))
 }
 
 /// For the gamut warnings: `r` needed desaturating by `t` to fit, and isn't simply a neutral
