@@ -1080,10 +1080,15 @@ fn mixer_neutral_pick_lands_the_spot_at_its_no_mix_brightness() {
         };
         0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
     };
+    // LightTable fork (HL1): a coloured spot near the peak takes HL1's shoulder and a grey of its luminance doesn't, so
+    // the spot is measured a stop down, under the shoulder, where render brightness follows the mixer's
+    const EV: f64 = -1.0;
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": EV})).unwrap();
     let own = render_luma(&mut s);
 
     for (control, value, darker) in [("channelMixer.red.green", -200.0, true), ("channelMixer.green.green", 200.0, false)] {
         s.execute("develop.reset", &json!({})).unwrap();
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": EV})).unwrap();
         s.execute("develop.set", &json!({"control": control, "value": value})).unwrap();
         let mixed = render_luma(&mut s);
         assert!(
@@ -1092,10 +1097,10 @@ fn mixer_neutral_pick_lands_the_spot_at_its_no_mix_brightness() {
         );
         let r = s.execute("develop.mixerNeutralPick", &json!({"x": x, "y": y})).unwrap();
         assert!(r["scaled"].as_f64().is_some_and(|f| f <= 1.0), "{r}");
-        assert_eq!(active_dev(&s).light.exposure, 0.0, "the picker leaves Exposure alone");
+        assert_eq!(active_dev(&s).light.exposure, EV, "the picker leaves Exposure alone");
         let darker = r["darker"].as_f64().unwrap_or(0.0);
         if darker > 0.0 {
-            s.execute("develop.set", &json!({"control": "light.exposure", "value": darker})).unwrap();
+            s.execute("develop.set", &json!({"control": "light.exposure", "value": EV + darker})).unwrap();
         }
         let after = render_luma(&mut s);
         assert!((after - own).abs() <= 2.0, "{control} {value}: the spot's no-mix brightness, not the mixed one: {own} (mixed {mixed}) -> {after}");
