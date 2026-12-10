@@ -644,6 +644,42 @@ fn gam1_gamut(r: vec3<f32>, luma: vec3<f32>, top: f32) -> vec3<f32> {
     return gam1_highlight(q, dot(luma, q), top);
 }
 
+// HL1 (temporary, see upstream #3992 area; drop when fixed upstream): `finish::hl1_shoulder` ...
+fn hl1_shoulder(e: f32, knee: f32, limit: f32) -> f32 {
+    if (e <= knee) {
+        return e;
+    }
+    let v = (e - knee) / (limit - knee);
+    return knee + (limit - knee) * v / (1.0 + v);
+}
+
+// ... `finish::hl1_highlight`, GAM1's fit with shoulders (`HL1_PALE` 0.5 / 0.75, `HL1_SAT` 0.8 / 1) instead of a hard
+// stop at the peak, the ratio-keeping blend faded out near the peak's luminance (`HL1_WHITE_Y` 0.98 / 1) ...
+fn hl1_highlight(d: vec3<f32>, o_in: f32, top: f32) -> vec3<f32> {
+    let o = clamp(o_in, 0.0, top);
+    let mx = max(d.x, max(d.y, d.z));
+    let room = top - o;
+    var m_pale = top;
+    if (room > 0.0) {
+        m_pale = o + room * hl1_shoulder((mx - o) / room, 0.5, 0.75);
+    }
+    let m_sat = top * hl1_shoulder(mx / top, 0.8, 1.0);
+    if (mx <= m_pale && mx <= m_sat) {
+        return d;
+    }
+    let t = clamp((mx - m_pale) / max(mx - o, 1e-6), 0.0, 1.0);
+    let a = gam1_saturated(d) * (1.0 - sstep(0.98, 1.0, o / top));
+    let k = m_sat / max(mx, 1e-9);
+    let old = d + (o - d) * t;
+    return old + (d * k - old) * a;
+}
+
+// ... and `finish::hl1_gamut`.
+fn hl1_gamut(r: vec3<f32>, luma: vec3<f32>, top: f32) -> vec3<f32> {
+    let q = gamut_apply(r, luma, gamut_scale(r, luma, 3.0e38), 3.0e38);
+    return hl1_highlight(q, dot(luma, q), top);
+}
+
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = pu(F_W);
@@ -832,7 +868,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (k != 1.0) {
             d = vec3<f32>(o) + (d - vec3<f32>(o)) * k;
         }
-        if (pu(F_GAM1) != 0u) {
+        if (pu(F_HL1) != 0u) {
+            // `finish::HL1_WHITE_EV`: a light source's core goes to white at the peak
+            let lift = sstep(3.5, 4.0, log2(max(yl, 1e-9) / 0.18));
+            let o2 = o + max(peak - o, 0.0) * lift;
+            if (lift > 0.0 && o > 0.0) {
+                d = d * (o2 / o);
+            }
+            d = gam1_highlight(d, o2, peak * 8.0);
+        } else if (pu(F_GAM1) != 0u) {
             d = gam1_highlight(d, o, peak);
         } else {
             let mx = max(d.x, max(d.y, d.z));
@@ -886,8 +930,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 } else {
                     d = d * f;
                 }
-            } else if (hdr) {
-                // lighten towards SDR white; never pull HDR highlights down to it
+            } else if (hdr || pu(F_HL1) != 0u) {
+                // `finish::vignette_lighten`: lighten towards SDR white; never pull HDR highlights or HL1's headroom down to it
                 d = d + max(1.0 - d, vec3<f32>(0.0)) * amount * t * 0.85;
             } else {
                 d = d + (1.0 - d) * amount * t * 0.85;
@@ -906,7 +950,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (pu(F_PROOF_DEST_WARN) != 0u && out_of_gamut(q0, tq)) {
             warn = 1u;
         }
-        if (pu(F_GAM1) != 0u) {
+        if (pu(F_HL1) != 0u) {
+            r = mul3(mat_at(F_PROOF_OUT), hl1_gamut(q0, vec3<f32>(pf(F_PROOF_Y), pf(F_PROOF_Y + 1u), pf(F_PROOF_Y + 2u)), peak));
+        } else if (pu(F_GAM1) != 0u) {
             r = mul3(mat_at(F_PROOF_OUT), gam1_gamut(q0, vec3<f32>(pf(F_PROOF_Y), pf(F_PROOF_Y + 1u), pf(F_PROOF_Y + 2u)), peak));
         } else {
             r = mul3(mat_at(F_PROOF_OUT), gamut_apply(q0, vec3<f32>(pf(F_PROOF_Y), pf(F_PROOF_Y + 1u), pf(F_PROOF_Y + 2u)), tq, peak));
@@ -919,7 +965,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (pu(F_PROOF) != 0u && pu(F_PROOF_DISP_WARN) != 0u && warn == 0u && out_of_gamut(r, tg)) {
         warn = 2u;
     }
-    if (pu(F_GAM1) != 0u) {
+    if (pu(F_HL1) != 0u && pu(F_PROOF) == 0u) {
+        r = hl1_gamut(r, oy, peak);
+    } else if (pu(F_GAM1) != 0u) {
         r = gam1_gamut(r, oy, peak);
     } else {
         r = gamut_apply(r, oy, tg, peak);

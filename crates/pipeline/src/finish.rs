@@ -289,6 +289,10 @@ pub struct FinishParams {
     /// peak or outside the output gamut keep their chroma and give up luminance instead ([`gam1_highlight`],
     /// [`gam1_gamut`]); process V5 on, not on Apple ProRAW.
     pub gam1: bool,
+    /// HL1 (temporary, see upstream #3992 area; drop when fixed upstream): on raws, a highlight shoulder in the output
+    /// space instead of a hard fit at the peak, so no channel clips well before the others ([`hl1_highlight`]);
+    /// with `gam1`, not on rendered sources.
+    pub hl1: bool,
     pub sh: f32,
     pub clar: f32,
     pub tex: f32,
@@ -379,6 +383,7 @@ impl FinishParams {
             hl: if proraw.is_some() { 0.0 } else { (s.light.highlights / 100.0) as f32 },
             tone1_hl: proraw.is_none() && s.process.process() >= Process::V5,
             gam1: proraw.is_none() && s.process.process() >= Process::V5,
+            hl1: info.raw && proraw.is_none() && s.process.process() >= Process::V5,
             sh: if proraw.is_some() { 0.0 } else { tone_slider(s.light.shadows, SHADOWS_EASE, s.process.process()) },
             proraw,
             lr_hs,
@@ -640,7 +645,7 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             // Lightroom's chain (per channel, with its Highlights / Shadows)
             let mut d = match &fp.proraw {
                 Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base),
-                None => luminance_tone(&fp.tone, c, peak, fp.gam1),
+                None => luminance_tone(&fp.tone, c, peak, fp.gam1, fp.hl1),
             };
 
             // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
@@ -668,11 +673,8 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                         } else {
                             d = d.map(|c| c * f);
                         }
-                    } else if hdr {
-                        // lighten towards SDR white; never pull HDR highlights down to it
-                        d = d.map(|c| c + (1.0 - c).max(0.0) * v.amount * t * 0.85);
                     } else {
-                        d = d.map(|c| c + (1.0 - c) * v.amount * t * 0.85);
+                        d = d.map(|c| vignette_lighten(c, v.amount, t, hdr || fp.hl1));
                     }
                 }
             }
@@ -682,7 +684,7 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             let mut warn = None;
             let mut r = match &fp.proof {
                 Some(pp) if pp.table.is_some() => {
-                    let (q, dist) = pp.table.as_ref().map_or((d, 0.0), |t| t.sample(d));
+                    let (q, dist) = pp.table.as_ref().map_or((d, 0.0), |t| proof_table_sample(t, d, fp.hl1));
                     if pp.dest_warning && dist > crate::output::PROOF_GAMUT_TOLERANCE {
                         warn = Some(crate::output::PROOF_DEST_WARNING);
                     }
@@ -691,7 +693,9 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 Some(pp) => {
                     let q0 = mul3(&pp.to_proof, d);
                     let (mut q, t) = gamut_map_to(q0, pp.luma, peak);
-                    if fp.gam1 {
+                    if fp.hl1 {
+                        q = hl1_gamut(q0, pp.luma, peak);
+                    } else if fp.gam1 {
                         q = gam1_gamut(q0, pp.luma, peak);
                     }
                     if pp.dest_warning && out_of_gamut(q0, t) {
@@ -702,7 +706,10 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 None => mul3(to_out, d),
             };
             let (mut mapped, t) = gamut_map_to(r, *out_luma, peak);
-            if fp.gam1 {
+            if fp.hl1 && fp.proof.is_none() {
+                mapped = hl1_gamut(r, *out_luma, peak);
+            } else if fp.gam1 {
+                // with HL1 the proof space already has the shoulder: only what its map pushes past the peak is fitted
                 mapped = gam1_gamut(r, *out_luma, peak);
             }
             if fp.proof.as_ref().is_some_and(|pp| pp.display_warning) && warn.is_none() && out_of_gamut(r, t) {
@@ -863,13 +870,21 @@ fn adjust_scene_pixel(p: &Prepared, fp: &FinishParams, index: usize, raw: [f32; 
 }
 
 /// The tone map on luminance, with the curve's chroma scale and desaturation above `peak`.
-fn luminance_tone(tone: &ToneMap, c: [f32; 3], peak: f32, gam1: bool) -> [f32; 3] {
+fn luminance_tone(tone: &ToneMap, c: [f32; 3], peak: f32, gam1: bool, hl1: bool) -> [f32; 3] {
     let yl = luminance_2020(c);
     let o = tone.apply(yl);
     let mut d = if yl > 1e-9 { c.map(|v| v * o / yl) } else { [0.0; 3] };
     let k = tone.chroma_scale(o);
     if k != 1.0 {
         d = d.map(|v| o + (v - o) * k);
+    }
+    if hl1 {
+        let lift = smooth(HL1_WHITE_EV.0, HL1_WHITE_EV.1, (yl.max(1e-9) / crate::tone::GREY).log2());
+        let o2 = o + (peak - o).max(0.0) * lift;
+        if lift > 0.0 && o > 0.0 {
+            d = d.map(|v| v * o2 / o);
+        }
+        return gam1_highlight(d, o2, peak * HL1_HEADROOM);
     }
     if gam1 {
         return gam1_highlight(d, o, peak);
@@ -922,6 +937,80 @@ pub fn gam1_highlight(d: [f32; 3], o: f32, peak: f32) -> [f32; 3] {
 pub fn gam1_gamut(r: [f32; 3], luma: [f32; 3], peak: f32) -> [f32; 3] {
     let (q, _) = gamut_map_to(r, luma, f32::INFINITY);
     gam1_highlight(q, luma[0] * q[0] + luma[1] * q[1] + luma[2] * q[2], peak)
+}
+
+/// HL1 (temporary, see upstream #3992 area; drop when fixed upstream): the tone map leaves raws this much headroom
+/// over the peak (3 EV), so the output map's shoulder ([`hl1_highlight`]) sees how far past the peak a colour is.
+pub const HL1_HEADROOM: f32 = 8.0;
+/// HL1: scene luminance (EV over grey, after exposure) from which a colour goes to white at the peak, fully at the
+/// second: a sensor-clipped light source's core (about 3.7 EV and up on the 5D Mark III) burns out on all three channels
+/// together, as in Camera Raw; the tone curve alone only approaches the peak. A daylight sky sits under 3.3 EV.
+pub const HL1_WHITE_EV: (f32, f32) = (3.5, 4.0);
+/// HL1: output luminance (fraction of the peak) over which [`hl1_highlight`] stops keeping a saturated colour's ratios
+/// and burns it out to white, fully at the second. Only the light-source lift ([`HL1_WHITE_EV`]) takes a colour there:
+/// the raw tone map at 3.3 EV over grey is about 0.93 of the peak (0.98 with Whites +100).
+pub const HL1_WHITE_Y: (f32, f32) = (0.98, 1.0);
+/// HL1: the shoulder for a pale colour's excursion above its luminance, as (knee, limit) fractions of the room left
+/// under the peak.
+pub const HL1_PALE: (f32, f32) = (0.5, 0.75);
+/// HL1: the shoulder for a saturated colour's brightest channel, as (knee, limit) fractions of the peak.
+pub const HL1_SAT: (f32, f32) = (0.8, 1.0);
+
+/// HL1: `e` unchanged up to `knee`, then rolled off towards `limit` (slope 1 at the knee, the limit never reached).
+#[inline]
+fn hl1_shoulder(e: f32, (knee, limit): (f32, f32)) -> f32 {
+    if e <= knee {
+        return e;
+    }
+    let v = (e - knee) / (limit - knee);
+    knee + (limit - knee) * v / (1.0 + v)
+}
+
+/// HL1 (temporary, see upstream #3992 area; drop when fixed upstream): fit `d` (luminance `o`) under `peak` like
+/// [`gam1_highlight`], with shoulders instead of its hard stop at the peak, so one channel no longer sits at the peak
+/// while the others are well under it (a bright sky's blue, an LED's red). A pale colour keeps its luminance and its
+/// excursion above it rolls off within the room left under the peak ([`HL1_PALE`]); a saturated one keeps its channel
+/// ratios and its brightest channel rolls off towards the peak ([`HL1_SAT`]); GAM1's blend between them is kept, faded
+/// out towards the old whitening as the luminance nears the peak ([`HL1_WHITE_Y`]), so a light source lifted there by
+/// the tone stage ([`HL1_WHITE_EV`]) burns out to white on all three channels, however saturated.
+#[inline]
+pub fn hl1_highlight(d: [f32; 3], o: f32, peak: f32) -> [f32; 3] {
+    let o = o.clamp(0.0, peak);
+    let mx = d[0].max(d[1]).max(d[2]);
+    let room = peak - o;
+    let m_pale = if room > 0.0 { o + room * hl1_shoulder((mx - o) / room, HL1_PALE) } else { peak };
+    let m_sat = peak * hl1_shoulder(mx / peak, HL1_SAT);
+    if mx <= m_pale && mx <= m_sat {
+        return d;
+    }
+    let t = ((mx - m_pale) / (mx - o).max(1e-6)).clamp(0.0, 1.0);
+    let a = gam1_saturated(d) * (1.0 - smooth(HL1_WHITE_Y.0, HL1_WHITE_Y.1, o / peak));
+    let k = m_sat / mx.max(1e-9);
+    std::array::from_fn(|i| {
+        let old = d[i] + (o - d[i]) * t;
+        old + (d[i] * k - old) * a
+    })
+}
+
+/// HL1: the output gamut map, [`gam1_gamut`] with [`hl1_highlight`]'s shoulder.
+#[inline]
+pub fn hl1_gamut(r: [f32; 3], luma: [f32; 3], peak: f32) -> [f32; 3] {
+    let (q, _) = gamut_map_to(r, luma, f32::INFINITY);
+    hl1_highlight(q, luma[0] * q[0] + luma[1] * q[1] + luma[2] * q[2], peak)
+}
+
+/// A soft-proof table's colour for working-space `d`. The table holds colours up to 1 only (it clamps each channel), so
+/// with HL1 the tone stage's headroom is rolled off by [`hl1_gamut`] first.
+fn proof_table_sample(t: &crate::output::ProofLut, d: [f32; 3], hl1: bool) -> ([f32; 3], f32) {
+    t.sample(if hl1 { hl1_gamut(d, lightcraft_color::LUMA_2020, 1.0) } else { d })
+}
+
+/// A lightening vignette (`amount`, falloff `t`) towards SDR white; with `keep_over` (HDR, or HL1's headroom) values over it are
+/// never pulled down to it.
+#[inline]
+fn vignette_lighten(c: f32, amount: f32, t: f32, keep_over: bool) -> f32 {
+    // same multiplication order as before HL1 and as finish.wgsl, so HL1-off output and CPU/GPU rounding are unchanged
+    if keep_over { c + (1.0 - c).max(0.0) * amount * t * 0.85 } else { c + (1.0 - c) * amount * t * 0.85 }
 }
 
 /// Apple ProRAW's tone in Lightroom's chain on scene-linear `c` ([`crate::proraw::ProRawMap`]),
@@ -1314,6 +1403,90 @@ mod tests {
         // far past the peak (a light source): back to the old whitening
         let lamp = gam1_highlight([12.0, 0.6, 0.3], 3.0, 1.0);
         assert!(lamp.iter().all(|&c| (c - 1.0).abs() < 1e-4), "{lamp:?}");
+    }
+
+    /// HL1 (temporary, see upstream #3992 area; drop when fixed upstream): past the peak no channel is stopped at it
+    /// while the others are well under it. One channel well over (an LED red) keeps its channel ratios under the peak;
+    /// a pale sky blue keeps its luminance and hue, its blue under the peak; all three over goes to white only through
+    /// the tone stage's light-source lift; nothing under the knee changes.
+    #[test]
+    fn hl1_no_channel_clips_before_the_others() {
+        let luma = [0.2126, 0.7152, 0.0722];
+        let y = |c: [f32; 3]| luma[0] * c[0] + luma[1] * c[1] + luma[2] * c[2];
+        let clipped = |c: [f32; 3]| c.iter().filter(|&&v| v >= 0.995).count();
+
+        let red = [1.6, 0.08, 0.05];
+        let (old, _) = gamut_map_to(red, luma, 1.0);
+        let new = hl1_gamut(red, luma, 1.0);
+        assert_eq!(clipped(gam1_gamut(red, luma, 1.0)), 1, "GAM1 stops red at the peak");
+        assert!(old[0] >= 0.995, "{old:?}");
+        assert_eq!(clipped(new), 0, "{new:?}");
+        assert!((new[1] / new[0] - red[1] / red[0]).abs() < 1e-4, "{new:?}");
+        assert!(new[0] > 0.9, "{new:?}");
+
+        let sky = [0.9, 0.97, 1.2];
+        let new = hl1_gamut(sky, luma, 1.0);
+        assert_eq!(clipped(gam1_gamut(sky, luma, 1.0)), 1, "GAM1 stops the sky's blue at the peak");
+        assert_eq!(clipped(new), 0, "{new:?}");
+        assert!((y(new) - y(sky)).abs() < 1e-4, "luminance kept: {new:?}");
+        assert!(new[2] > new[1] && new[1] > new[0], "hue order kept: {new:?}");
+
+        // three channels over through the tone stage: a light source (4 EV over grey) is white on all three;
+        // a daylight highlight (2.5 EV) is not lifted. The tone stage works in Rec.2020, so its output's luminance is
+        // Rec.2020's (the pipeline's output map sees the same Y in the output space)
+        let tone = ToneMap::new(0.0, 0.0, 0.0);
+        let lamp = luminance_tone(&tone, [0.18 * 16.0 * 1.1, 0.18 * 16.0, 0.18 * 16.0 * 0.9], 1.0, true, true);
+        let lamp = hl1_highlight(lamp, luminance_2020(lamp), 1.0);
+        assert_eq!(clipped(lamp), 3, "{lamp:?}");
+        let day = luminance_tone(&tone, [0.18 * 5.6 * 0.95, 0.18 * 5.6, 0.18 * 5.6 * 1.1], 1.0, true, true);
+        let day = hl1_highlight(day, luminance_2020(day), 1.0);
+        assert_eq!(clipped(day), 0, "{day:?}");
+
+        // under the knee: untouched
+        assert_eq!(hl1_highlight([0.6, 0.5, 0.4], 0.52, 1.0), [0.6, 0.5, 0.4]);
+    }
+
+    /// HL1: a saturated light source (5 EV over grey) burns out to white on all three channels; a saturated colour at
+    /// 2 EV, or at 3 EV (under the lift), keeps its channel ratios. With the raw tone map V5 uses.
+    #[test]
+    fn hl1_saturated_light_source_goes_to_white() {
+        let tone = ToneMap::rolloff_hdr(0.0, 0.0, 0.0, 1.0);
+        let out = |c: [f32; 3]| {
+            let d = luminance_tone(&tone, c, 1.0, true, true);
+            hl1_highlight(d, luminance_2020(d), 1.0)
+        };
+        let lamp = out([20.0, 0.5, 0.5]);
+        assert!(lamp.iter().all(|&v| v > 0.995 && v <= 1.0), "{lamp:?}");
+        for ev in [2.0f32, 3.0] {
+            let c = [2.4, 0.12, 0.08].map(|v| v * (ev - 2.0).exp2());
+            let r = out(c);
+            assert!(r[0] < 0.995, "{ev}: {r:?}");
+            assert!((r[1] / r[0] - c[1] / c[0]).abs() < 1e-3 && (r[2] / r[0] - c[2] / c[0]).abs() < 1e-3, "{ev}: {r:?}");
+        }
+    }
+
+    /// HL1: a lightening vignette never pulls the tone stage's headroom down towards 1 (SDR, as HDR already did).
+    #[test]
+    fn hl1_lighten_vignette_keeps_headroom() {
+        assert!(vignette_lighten(3.0, 0.5, 1.0, false) < 3.0, "the old SDR lighten pulled it down");
+        assert_eq!(vignette_lighten(3.0, 0.5, 1.0, true), 3.0);
+        assert_eq!(vignette_lighten(0.3, 0.5, 1.0, true), vignette_lighten(0.3, 0.5, 1.0, false));
+    }
+
+    /// HL1: a proof table (working space up to 1) gets HL1's headroom rolled off by the shoulder, not clamped
+    /// channel by channel.
+    #[test]
+    fn hl1_proof_table_does_not_hard_clip() {
+        // an identity table over the sRGB-encoded working space: trilinear between corners returns the coordinates
+        let data = (0..8usize).map(|i| [(i >> 2 & 1) as f32, (i >> 1 & 1) as f32, (i & 1) as f32, 0.0]).collect();
+        let lut = crate::output::ProofLut::new(2, data).unwrap();
+        let px = [3.0, 0.1, 0.05];
+        let (clamped, _) = proof_table_sample(&lut, px, false);
+        assert!(clamped[0] >= 0.999, "{clamped:?}");
+        let (q, _) = proof_table_sample(&lut, px, true);
+        let q = q.map(lightcraft_color::transfer::srgb_to_linear);
+        assert!(q[0] < 0.995, "{q:?}");
+        assert!((q[1] / q[0] - px[1] / px[0]).abs() < 1e-3, "{q:?}");
     }
 
     #[test]
