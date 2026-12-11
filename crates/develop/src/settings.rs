@@ -127,12 +127,16 @@ pub enum Process {
     /// V16, with Apple ProRAW's tone sliders running in Lightroom's fitted tone chain
     /// (`lightcraft_pipeline::proraw`).
     V17,
+    /// V17, with a raw's sharpening Amount acting about as strongly as Camera Raw's
+    /// (`lightcraft_pipeline::finish::DET1_SHARPEN_GAIN`). LightTable's fork (DET1, temporary): numbered far past
+    /// upstream's processes so a future upstream V18 can never be read as this one.
+    V1001,
 }
 
 impl Process {
     /// Every process, oldest first (`ProcessVersion(9)` names none and renders as V8; 11 and 12 name none and
-    /// render as V10).
-    pub const ALL: [Process; 14] = [
+    /// render as V10; 18 to 1000 name none and render as V17).
+    pub const ALL: [Process; 15] = [
         Process::V1,
         Process::V2,
         Process::V3,
@@ -147,8 +151,9 @@ impl Process {
         Process::V15,
         Process::V16,
         Process::V17,
+        Process::V1001,
     ];
-    pub const LATEST: Process = Process::V17;
+    pub const LATEST: Process = Process::V1001;
 
     pub const fn version(self) -> ProcessVersion {
         match self {
@@ -166,6 +171,7 @@ impl Process {
             Process::V15 => ProcessVersion(15),
             Process::V16 => ProcessVersion(16),
             Process::V17 => ProcessVersion(17),
+            Process::V1001 => ProcessVersion(1001),
         }
     }
 }

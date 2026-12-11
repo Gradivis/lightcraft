@@ -822,7 +822,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let tame = 1.0 - 0.6 * sstep(0.4, 1.6, abs(det));
         delta += tx * 1.1 * clamp(det, -1.0, 1.0) * tame;
     }
-    let sp = lt[13] * 0.6 + pf(F_SHARPEN);
+    // DET1 (temporary, LightTable fork process V1001): `finish::det1_sharpen`
+    var sg = pf(F_SHARPEN);
+    if (pf(F_DET1) != 0.0) {
+        sg = sg * (1.0 + pf(F_DET1) * sstep(-2.5, -0.5, base));
+    }
+    let sp = lt[13] * 0.6 + sg;
     if (pu(F_SHARPEN_V3) != 0u && sp != 0.0 && pu(F_HAS_SHP) != 0u) {
         let det = l_pre - tex[pu(F_SHP_OFF) + i];
         let sm = pf(F_SHARPEN_MASK);

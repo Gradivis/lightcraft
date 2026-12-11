@@ -264,3 +264,23 @@ fn enlarged_export_keeps_radius_steps_apart() {
     let d = rms(&at(2.0), &at(3.0));
     assert!(d > 0.1, "Radius 2 and 3 render alike at 2x: {d}");
 }
+
+/// DET1 (process V1001): a raw's Amount acts [`crate::finish::DET1_SHARPEN_GAIN`] times as strongly; older processes
+/// and other sources keep the plain Amount, and nothing else in the render changes.
+#[test]
+fn det1_sharpens_raws_more_from_v1001_only() {
+    use crate::finish::{DET1_SHARPEN_GAIN, det1_sharpen_gain};
+    use lightcraft_develop::Process;
+    let on = |p: Process, amount: f64| DevelopSettings { process: p.version(), ..sharp(amount, 1.0, 25.0, 0.0) };
+    for p in Process::ALL {
+        let want = if p >= Process::V1001 { DET1_SHARPEN_GAIN } else { 1.0 };
+        assert_eq!(det1_sharpen_gain(&on(p, 40.0), &info()), want, "{p:?}");
+        assert_eq!(det1_sharpen_gain(&on(p, 40.0), &SourceInfo::default()), 1.0, "{p:?}: not a raw");
+    }
+    let src = scene(256);
+    let (old0, new0) = (render_at(&src, &on(Process::V17, 0.0), 256), render_at(&src, &on(Process::V1001, 0.0), 256));
+    assert_eq!(old0.data, new0.data, "without sharpening V1001 renders as V17");
+    let old = rms(&render_at(&src, &on(Process::V17, 40.0), 256), &old0);
+    let new = rms(&render_at(&src, &on(Process::V1001, 40.0), 256), &new0);
+    assert!(new > old * (1.0 + (DET1_SHARPEN_GAIN as f64 - 1.0) * 0.6), "V17 adds {old}, V1001 {new}");
+}

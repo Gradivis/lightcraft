@@ -148,10 +148,12 @@ impl GrainModel {
                     seed: g.seed,
                 })
             }),
-            Process::V7 | Process::V8 | Process::V10 | Process::V13 | Process::V14 | Process::V15 | Process::V16 | Process::V17 if draft => {
+            Process::V7 | Process::V8 | Process::V10 | Process::V13 | Process::V14 | Process::V15 | Process::V16 | Process::V17 | Process::V1001
+                if draft =>
+            {
                 crate::crystal::CrystalGrain::draft(g, px_per_long).map(GrainModel::Crystal)
             }
-            Process::V7 | Process::V8 | Process::V10 | Process::V13 | Process::V14 | Process::V15 | Process::V16 | Process::V17 => {
+            Process::V7 | Process::V8 | Process::V10 | Process::V13 | Process::V14 | Process::V15 | Process::V16 | Process::V17 | Process::V1001 => {
                 crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal)
             }
         }
@@ -305,6 +307,9 @@ pub struct FinishParams {
     pub sharpen_limit: f32,
     /// Response compensation for a sharpening radius below one output pixel.
     pub sharpen_gain: f32,
+    /// DET1 (temporary, LightTable fork process V1001): the global sharpening's extra strength (gain − 1) from the
+    /// midtones up ([`det1_sharpen`]); 0 before V1001 and on other sources than raws.
+    pub det1: f32,
     /// Airlight after and before exposure, exposure gain and EV (see [`crate::Prepared`]).
     pub air: f32,
     pub air_pre: f32,
@@ -391,6 +396,7 @@ impl FinishParams {
             tex,
             dehaze,
             sharpen: (s.detail.sharpen_amount / 150.0) as f32,
+            det1: det1_sharpen_gain(s, info) - 1.0,
             sharpen_mask: (s.detail.sharpen_masking / 100.0) as f32,
             pixel_sharpen: crate::local::pixel_sharpen(s),
             sharpen_limit: sharpen_limit(s.detail.sharpen_detail),
@@ -427,6 +433,26 @@ impl FinishParams {
 /// How much a full global Shadows (−100 or +100) eases off from V6's strength under V13: it acts at
 /// `1 / (1 + SHADOWS_EASE)` of it.
 pub const SHADOWS_EASE: f64 = 1.33;
+
+/// DET1 (temporary LightTable fork process, drop if upstream matches Camera Raw's sharpening): from process V1001 a
+/// raw's global sharpening Amount acts this much more strongly from the midtones up, fitted so that Camera Raw's
+/// default render's edge detail is matched at the same Amount on Canon CR2s (full size).
+pub const DET1_SHARPEN_GAIN: f32 = 2.2;
+/// The base luminance (stops from grey) over which DET1's extra sharpening fades in: none in the shadows, whose noise
+/// sharpening in log luminance already lifts as much as Camera Raw's, all of it from here up.
+pub const DET1_SHADOWS: (f32, f32) = (-2.5, -0.5);
+
+/// The factor on the global sharpening Amount from the midtones up: [`DET1_SHARPEN_GAIN`] for a raw from process
+/// V1001, else 1.
+pub fn det1_sharpen_gain(s: &DevelopSettings, info: &SourceInfo) -> f32 {
+    if info.raw && s.process.process() >= Process::V1001 { DET1_SHARPEN_GAIN } else { 1.0 }
+}
+
+/// The global sharpening strength `sharpen` with DET1's extra `det1` (gain − 1) at base luminance `base`.
+#[inline]
+pub fn det1_sharpen(sharpen: f32, det1: f32, base: f32) -> f32 {
+    if det1 == 0.0 { sharpen } else { sharpen * (1.0 + det1 * smooth(DET1_SHADOWS.0, DET1_SHADOWS.1, base)) }
+}
 
 /// A global Shadows slider (−100..100) as the strength the local tone operator takes (−1..1), with `ease` =
 /// [`SHADOWS_EASE`].
@@ -498,7 +524,8 @@ pub fn base_tone(s: &DevelopSettings, info: &SourceInfo, peak: f32) -> ToneMap {
         | Process::V14
         | Process::V15
         | Process::V16
-        | Process::V17 => match info.camera_tone.as_ref().filter(|_| info.raw) {
+        | Process::V17
+        | Process::V1001 => match info.camera_tone.as_ref().filter(|_| info.raw) {
             // BASE1 (temporary, see upstream #3992/#1371 area; drop when fixed upstream): the fixed Adobe-like curve
             // in place of the one fitted to the camera JPEG; not ProRAW (its tone follows Lightroom's own chain)
             Some(curve) if s.profile.standard_base && info.proraw.is_none() => {
@@ -1071,7 +1098,7 @@ fn local_tone_delta(p: &Prepared, fp: &FinishParams, index: usize, base: f32, l1
         let tame = 1.0 - 0.6 * smooth(0.4, 1.6, detail.abs());
         delta += texture * 1.1 * detail.clamp(-1.0, 1.0) * tame;
     }
-    let sharpen = l_sharp * 0.6 + fp.sharpen;
+    let sharpen = l_sharp * 0.6 + det1_sharpen(fp.sharpen, fp.det1, base);
     if fp.pixel_sharpen {
         if sharpen != 0.0
             && let Some(blur) = &p.sharpen_blur

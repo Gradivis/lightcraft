@@ -1071,7 +1071,7 @@ fn sharpening_matches_each_process_and_reduced_source() {
     let info = SourceInfo { raw: true, native_long: Some(1024), ..Default::default() };
     let req = RenderRequest::fit(128, 128);
     let cache = StageCache::default();
-    for process in [Process::V1, Process::V2, Process::V3, Process::V2, Process::V3] {
+    for process in [Process::V1, Process::V2, Process::V3, Process::V2, Process::V3, Process::V17, Process::V1001] {
         let mut s = DevelopSettings { process: process.version(), ..Default::default() };
         s.detail.sharpen_amount = 80.0;
         s.detail.sharpen_radius = 2.0;
