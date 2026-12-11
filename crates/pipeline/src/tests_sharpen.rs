@@ -283,4 +283,33 @@ fn det1_sharpens_raws_more_from_v1001_only() {
     let old = rms(&render_at(&src, &on(Process::V17, 40.0), 256), &old0);
     let new = rms(&render_at(&src, &on(Process::V1001, 40.0), 256), &new0);
     assert!(new > old * (1.0 + (DET1_SHARPEN_GAIN as f64 - 1.0) * 0.6), "V17 adds {old}, V1001 {new}");
+    // in the shadows (base well below DET1_SHADOWS, about 6 stops under grey) the extra fades out completely
+    let dark = Rgb32f::from_fn(256, 192, |x, y| src.get(x, y).map(|v| v / 64.0));
+    assert_eq!(
+        render_at(&dark, &on(Process::V17, 40.0), 256).data,
+        render_at(&dark, &on(Process::V1001, 40.0), 256).data,
+        "V1001 sharpens the shadows as V17 does"
+    );
+}
+
+/// With Amount 0, V1001 renders as V17 through the stages these edits reach (tone, Highlights/Shadows, Clarity,
+/// Texture, noise reduction, grain).
+#[test]
+fn det1_at_amount_zero_renders_as_v17() {
+    use lightcraft_develop::Process;
+    let src = scene(256);
+    let edited = |p: Process| {
+        let mut s = DevelopSettings { process: p.version(), ..DevelopSettings::for_raw(5200.0, 4.0) };
+        s.detail.sharpen_amount = 0.0;
+        s.light.exposure = 0.4;
+        s.light.contrast = 20.0;
+        s.light.highlights = -40.0;
+        s.light.shadows = 35.0;
+        s.effects.clarity = 25.0;
+        s.effects.texture = 20.0;
+        s.detail.nr_luminance = 30.0;
+        s.grain.amount = 20.0;
+        s
+    };
+    assert_eq!(render_at(&src, &edited(Process::V17), 256).data, render_at(&src, &edited(Process::V1001), 256).data);
 }

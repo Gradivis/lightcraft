@@ -184,3 +184,11 @@ fn window_matches_the_whole_render(info: &SourceInfo, mut s: DevelopSettings) {
     let mean = sum / n;
     assert!(max <= 3 && mean <= 0.6, "max {max}, mean {mean:.3}");
 }
+
+/// DET1 (process V1001) leaves Apple ProRAW's sharpening as V17's: Apple has sharpened it already.
+#[test]
+fn det1_leaves_proraw_sharpening_alone() {
+    let s = DevelopSettings { process: Process::LATEST.version(), ..DevelopSettings::for_raw(5200.0, 4.0) };
+    assert!(s.process.process() >= Process::V1001);
+    assert_eq!(crate::finish::det1_sharpen_gain(&s, &proraw_info()), 1.0);
+}

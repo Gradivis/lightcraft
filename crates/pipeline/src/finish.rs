@@ -443,9 +443,10 @@ pub const DET1_SHARPEN_GAIN: f32 = 2.2;
 pub const DET1_SHADOWS: (f32, f32) = (-2.5, -0.5);
 
 /// The factor on the global sharpening Amount from the midtones up: [`DET1_SHARPEN_GAIN`] for a raw from process
-/// V1001, else 1.
+/// V1001, else 1. Not on Apple ProRAW (sharpened by Apple; the fit was on Canon CR2s only). The GPU takes the result
+/// from `FinishParams::det1`.
 pub fn det1_sharpen_gain(s: &DevelopSettings, info: &SourceInfo) -> f32 {
-    if info.raw && s.process.process() >= Process::V1001 { DET1_SHARPEN_GAIN } else { 1.0 }
+    if info.raw && info.proraw.is_none() && s.process.process() >= Process::V1001 { DET1_SHARPEN_GAIN } else { 1.0 }
 }
 
 /// The global sharpening strength `sharpen` with DET1's extra `det1` (gain − 1) at base luminance `base`.
