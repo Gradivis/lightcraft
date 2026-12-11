@@ -654,12 +654,13 @@ fn hl1_shoulder(e: f32, knee: f32, limit: f32) -> f32 {
 }
 
 // ... `finish::hl1_highlight`, GAM1's fit with shoulders (`HL1_PALE` 0.5 / 0.75, `HL1_SAT` 0.8 / 1) instead of a hard
-// stop at the peak, the ratio-keeping blend faded out near the peak's luminance (`HL1_WHITE_Y` 0.98 / 1) ...
+// stop at the peak, the ratio-keeping blend and the pale room faded out near the peak's luminance (`HL1_WHITE_Y` 0.98 / 1) ...
 fn hl1_highlight(d: vec3<f32>, o_in: f32, top: f32) -> vec3<f32> {
     let o = clamp(o_in, 0.0, top);
     let mx = max(d.x, max(d.y, d.z));
-    let room = top - o;
-    var m_pale = top;
+    let near_white = sstep(0.98, 1.0, o / top);
+    let room = (top - o) * (1.0 - near_white);
+    var m_pale = o;
     if (room > 0.0) {
         m_pale = o + room * hl1_shoulder((mx - o) / room, 0.5, 0.75);
     }
@@ -668,7 +669,7 @@ fn hl1_highlight(d: vec3<f32>, o_in: f32, top: f32) -> vec3<f32> {
         return d;
     }
     let t = clamp((mx - m_pale) / max(mx - o, 1e-6), 0.0, 1.0);
-    let a = gam1_saturated(d) * (1.0 - sstep(0.98, 1.0, o / top));
+    let a = gam1_saturated(d) * (1.0 - near_white);
     let k = m_sat / max(mx, 1e-9);
     let old = d + (o - d) * t;
     return old + (d * k - old) * a;

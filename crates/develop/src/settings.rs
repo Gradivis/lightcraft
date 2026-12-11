@@ -272,7 +272,7 @@ pub struct Profile {
     pub camera_local_tone: bool,
     /// BASE1 (temporary, see upstream #3992/#1371 area; drop when fixed upstream): a raw whose look is fitted to its
     /// camera JPEG renders on one fixed, scene-referred tone curve close to Adobe Standard's default rendering
-    /// ([`crate`] users: `lightcraft_pipeline::tone::standard_base_tone`) instead of the curve and chroma fitted to
+    /// ([`crate`] users: `lightcraft_pipeline::base1::standard_base_tone`) instead of the curve and chroma fitted to
     /// that JPEG, so presets made in Camera Raw start where they were tuned. Process V5 on; omitted when off, so
     /// settings without it keep their JSON (and hash).
     #[serde(skip_serializing_if = "std::ops::Not::not")]

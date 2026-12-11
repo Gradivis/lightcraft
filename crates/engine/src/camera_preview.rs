@@ -106,6 +106,11 @@ pub(crate) struct CameraLook {
     pub tone: CameraTone,
     /// Hue/saturation correction after `matrix`, in linear ProPhoto RGB (DNG `ProfileHueSatMap`).
     pub hue_sat: Option<HsvTable>,
+    /// BASE2 (temporary, see upstream #3992/#1371 area; drop when fixed upstream): the camera profile's pooled tone
+    /// curve's last knot, set when the look takes the profile's colour and the profile has a pooled curve
+    /// ([`look_fit::with_pooled_tone`]; whether or not `extend_tone` changed `tone`); `None` for DCP-profile tone and
+    /// Sony DRO-off.
+    pub base_anchor: Option<[f32; 2]>,
 }
 
 #[cfg(test)]

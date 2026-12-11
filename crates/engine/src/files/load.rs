@@ -253,6 +253,7 @@ fn load_bytes_now(
             raw.color.profile.tone_curve.as_ref().and_then(dng_tone_curve),
             kept_tone,
         );
+        let base_anchor = camera_look.as_ref().filter(|p| Some(p.tone) == camera_tone).and_then(|p| p.base_anchor);
         // Apple ProRAW's own profile curve renders in Lightroom's chain from process V17, whose
         // Contrast adapts to the image as decoded (at its own exposure, before any edit)
         let proraw =
@@ -271,6 +272,7 @@ fn load_bytes_now(
                 legacy_relative_wb: scale.legacy_relative,
                 camera_color,
                 camera_tone,
+                base_anchor,
                 mattes,
                 local_tone,
                 proraw,

@@ -824,6 +824,7 @@ fn a_black_and_white_jpeg_adds_its_tone_on_top_of_the_colour_it_gets_otherwise()
         matrix: Mat3::IDENTITY,
         tone: dro_test_look(&std::array::from_fn(|i| 0.006 * 1.13f32.powi(i as i32)), &|x| x.sqrt()).tone,
         hue_sat: None,
+        base_anchor: None,
     };
     let camera = lightcraft_raw::spectral::find(Some("Canon"), "Canon EOS 600D").unwrap();
     let mut raw = raw_of(RawFormat::Cr2, "Canon", "Canon EOS 600D", Default::default());
@@ -2369,6 +2370,7 @@ fn dro_test_look(xs: &[f32; 32], f: &dyn Fn(f32) -> f32) -> CameraLook {
         matrix: Mat3([[1.6, -0.4, -0.2], [-0.2, 1.4, -0.2], [0.0, -0.3, 1.3]]),
         tone: CameraTone::new(xs.map(|x| [x, f(x)])).unwrap().with_chroma([1.3, 1.2, 1.1, 1.0, 1.0, 0.9, 0.6, 0.3]).unwrap(),
         hue_sat: Some(HsvTable { hue_divisions: 4, sat_divisions: 2, val_divisions: 1, data: vec![[5.0, 1.1, 1.0]; 8], srgb_value: false }),
+        base_anchor: None,
     }
 }
 
@@ -3806,11 +3808,14 @@ fn only_a_look_with_the_profiles_colour_continues_along_its_pooled_curve() {
     let profile = Mat3([[1.2, -0.1, -0.1], [-0.1, 1.1, 0.0], [0.0, -0.2, 1.2]]);
     let pooled = sampled(camera_curve, 0.0005, 0.9);
     let dark = sampled(|x| 0.9 * camera_curve(x), 0.0005, 0.02);
-    let with = |matrix| CameraLook { matrix, tone: dark, hue_sat: None };
-    // the profile's colour: the curve goes on along the pooled one
-    assert_eq!(with_pooled_tone(with(profile), Some(profile), Some(pooled)).tone, extend_tone(&dark, &pooled));
-    // the photo's own matrix (the profile's colour rejected): its curve as fitted
-    assert_eq!(with_pooled_tone(with(Mat3::IDENTITY), Some(profile), Some(pooled)).tone, dark);
+    let with = |matrix| CameraLook { matrix, tone: dark, hue_sat: None, base_anchor: None };
+    // the profile's colour: the curve goes on along the pooled one, and the pooled top is the base's anchor
+    let continued = with_pooled_tone(with(profile), Some(profile), Some(pooled));
+    assert_eq!(continued.tone, extend_tone(&dark, &pooled));
+    assert_eq!(continued.base_anchor, Some(pooled.knots()[31]));
+    // the photo's own matrix (the profile's colour rejected): its curve as fitted, no anchor
+    let own = with_pooled_tone(with(Mat3::IDENTITY), Some(profile), Some(pooled));
+    assert_eq!((own.tone, own.base_anchor), (dark, None));
     assert_eq!(with_pooled_tone(with(profile), None, Some(pooled)).tone, dark);
     assert_eq!(with_pooled_tone(with(profile), Some(profile), None).tone, dark);
 }

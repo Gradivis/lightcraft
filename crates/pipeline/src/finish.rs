@@ -502,7 +502,7 @@ pub fn base_tone(s: &DevelopSettings, info: &SourceInfo, peak: f32) -> ToneMap {
             // BASE1 (temporary, see upstream #3992/#1371 area; drop when fixed upstream): the fixed Adobe-like curve
             // in place of the one fitted to the camera JPEG; not ProRAW (its tone follows Lightroom's own chain)
             Some(curve) if s.profile.standard_base && info.proraw.is_none() => {
-                ToneMap::camera_rolloff_hdr(&crate::base1::standard_base_tone(curve), 0.0, l.whites, 0.0, peak)
+                ToneMap::camera_rolloff_hdr(&crate::base1::standard_base_tone(curve, info.base_anchor), 0.0, l.whites, 0.0, peak)
             }
             Some(curve) => ToneMap::camera_rolloff_hdr(curve, 0.0, l.whites, 0.0, peak),
             None if info.raw => ToneMap::rolloff_hdr(l.contrast, l.whites, l.blacks, peak),
@@ -972,19 +972,21 @@ fn hl1_shoulder(e: f32, (knee, limit): (f32, f32)) -> f32 {
 /// excursion above it rolls off within the room left under the peak ([`HL1_PALE`]); a saturated one keeps its channel
 /// ratios and its brightest channel rolls off towards the peak ([`HL1_SAT`]); GAM1's blend between them is kept, faded
 /// out towards the old whitening as the luminance nears the peak ([`HL1_WHITE_Y`]), so a light source lifted there by
-/// the tone stage ([`HL1_WHITE_EV`]) burns out to white on all three channels, however saturated.
+/// the tone stage ([`HL1_WHITE_EV`]) burns out to white on all three channels, however saturated. A pale colour's room
+/// fades out over the same luminance, so a near-white sky does not leave its tint channel a hair under the peak (BASE2).
 #[inline]
 pub fn hl1_highlight(d: [f32; 3], o: f32, peak: f32) -> [f32; 3] {
     let o = o.clamp(0.0, peak);
     let mx = d[0].max(d[1]).max(d[2]);
-    let room = peak - o;
-    let m_pale = if room > 0.0 { o + room * hl1_shoulder((mx - o) / room, HL1_PALE) } else { peak };
+    let near_white = smooth(HL1_WHITE_Y.0, HL1_WHITE_Y.1, o / peak);
+    let room = (peak - o) * (1.0 - near_white);
+    let m_pale = if room > 0.0 { o + room * hl1_shoulder((mx - o) / room, HL1_PALE) } else { o };
     let m_sat = peak * hl1_shoulder(mx / peak, HL1_SAT);
     if mx <= m_pale && mx <= m_sat {
         return d;
     }
     let t = ((mx - m_pale) / (mx - o).max(1e-6)).clamp(0.0, 1.0);
-    let a = gam1_saturated(d) * (1.0 - smooth(HL1_WHITE_Y.0, HL1_WHITE_Y.1, o / peak));
+    let a = gam1_saturated(d) * (1.0 - near_white);
     let k = m_sat / mx.max(1e-9);
     std::array::from_fn(|i| {
         let old = d[i] + (o - d[i]) * t;
@@ -1444,6 +1446,17 @@ mod tests {
 
         // under the knee: untouched
         assert_eq!(hl1_highlight([0.6, 0.5, 0.4], 0.52, 1.0), [0.6, 0.5, 0.4]);
+    }
+
+    /// HL1 (BASE2): a near-white sky (luminance 0.985 of the peak, blue well over it) keeps its tint channel clear of
+    /// the 16-bit clip threshold (0.998 sRGB, about 0.9955 linear) instead of the pale shoulder's ceiling just over it.
+    #[test]
+    fn hl1_near_white_tint_stays_clear_of_the_peak() {
+        let sky = [0.975, 0.985, 1.08];
+        let o = 0.2126 * sky[0] + 0.7152 * sky[1] + 0.0722 * sky[2];
+        let r = hl1_highlight(sky, o, 1.0);
+        assert!(r.iter().all(|&v| v < 0.995), "{r:?}");
+        assert!(r[2] >= r[1] && r[1] >= r[0], "hue order kept: {r:?}");
     }
 
     /// HL1: a saturated light source (5 EV over grey) burns out to white on all three channels; a saturated colour at
