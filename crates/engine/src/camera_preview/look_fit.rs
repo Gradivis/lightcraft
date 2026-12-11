@@ -56,7 +56,9 @@ pub(crate) fn fit_preview(
 /// one maps luminance through the profile's matrix, which that photo's colours don't go through.
 pub(super) fn with_pooled_tone(look: CameraLook, profile_matrix: Option<Mat3>, pooled: Option<CameraTone>) -> CameraLook {
     match (pooled, profile_matrix) {
-        (Some(pooled), Some(matrix)) if look.matrix == matrix => CameraLook { tone: extend_tone(&look.tone, &pooled), ..look },
+        (Some(pooled), Some(matrix)) if look.matrix == matrix => {
+            CameraLook { tone: extend_tone(&look.tone, &pooled), base_anchor: Some(pooled.knots()[31]), ..look }
+        }
         _ => look,
     }
 }
@@ -77,7 +79,12 @@ pub(super) fn with_profile_colour(
     }
     let colour = colour?;
     tone_only(colour.clone()).or_else(|| {
-        Some(CameraLook { matrix: colour.0, tone: pooled.or_else(lightcraft_pipeline::tone::default_raw_camera_tone)?, hue_sat: colour.1 })
+        Some(CameraLook {
+            matrix: colour.0,
+            tone: pooled.or_else(lightcraft_pipeline::tone::default_raw_camera_tone)?,
+            hue_sat: colour.1,
+            base_anchor: None,
+        })
     })
 }
 
@@ -186,7 +193,8 @@ pub(super) fn sony_dro_off_tone() -> Option<CameraTone> {
 /// curve is brighter than the photo's own (the 1″ compacts map raw values darker), the photo keeps
 /// its own. Its colour (matrix, hue/saturation table and chroma curve) stays as fitted.
 pub(super) fn with_dro_off_tone(look: CameraLook) -> CameraLook {
-    CameraLook { tone: dro_off(&look.tone), ..look }
+    // the pooled top is not lowered with the curve: the base anchors on the lowered top, as in BASE1
+    CameraLook { tone: dro_off(&look.tone), base_anchor: None, ..look }
 }
 
 /// The curve of [`with_dro_off_tone`]: `own` lowered to Sony's without DRO wherever that is darker,
