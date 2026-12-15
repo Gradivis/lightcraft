@@ -305,7 +305,7 @@ pub(crate) fn prepare(img: Arc<Rgb32f>, plan: &Plan<'_>, q: Quality, planes: &mu
     };
     let ev = s.light.exposure as f32;
     let masks = timed("masks", || masks::evaluate(&s.masks, frame, img.width, img.height, &img, &log_l, ev, mattes));
-    Prepared { img, log_l, base, clarity_blur, texture_blur, sharpen_blur, dark, chroma_blur, air, masks, px_per_long }
+    Prepared { img, log_l, base, clarity_blur, texture_blur, sharpen_blur, dark, chroma_blur, air, tone2_key: plan.tone2_key, masks, px_per_long }
 }
 
 /// The airlight of the whole output frame, estimated on a small render of it (`proxy_w` px wide).
@@ -327,6 +327,23 @@ pub(crate) fn frame_context(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings
     white_balance(&mut img, info, s);
     let sigma = (crate::proraw::LR_CONTEXT_SIGMA as f64 * frame.px_per_long(proxy_w)).max(1.0) as f32;
     gaussian(&img.map(log_lum), sigma)
+}
+
+/// TONE2 (temporary LightTable fork process V1003): the whole output frame's Highlights key, the
+/// [`crate::finish::TONE2_KEY_PERCENTILE`] of its log luminance (log2 over grey, before exposure) blurred at 1 % of
+/// the long edge, on a small render of it (`proxy_w` × `proxy_h`) as the whole render's source
+/// has it (camera local tone mapping, white balance).
+pub(crate) fn frame_key(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, frame: &Frame, proxy_w: usize, proxy_h: usize) -> f32 {
+    let mut img = Rgb32f::clone(&frame_proxy(src, frame, proxy_w, proxy_h));
+    crate::local_tone::apply_in(&mut img, info, s, frame);
+    white_balance(&mut img, info, s);
+    let sigma = (0.01 * frame.px_per_long(proxy_w)).max(1.0) as f32;
+    let mut l: Vec<f32> = gaussian(&img.map(log_lum), sigma).data.into_iter().filter(|v| v.is_finite()).collect();
+    if l.is_empty() {
+        return 0.0;
+    }
+    let k = ((l.len() - 1) as f32 * crate::finish::TONE2_KEY_PERCENTILE).round() as usize;
+    *l.select_nth_unstable_by(k, f32::total_cmp).1
 }
 
 /// [`frame_context`] at the pixels of a `w` × `h` window at `view` of the whole output (bilinear,

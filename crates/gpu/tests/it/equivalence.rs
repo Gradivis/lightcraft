@@ -1769,3 +1769,30 @@ fn device_histogram_is_exact() {
     assert_eq!((r.image.width, r.image.height), (500, 400));
     assert_eq!(r.histogram, lightcraft_raster::Histogram::of_srgb8(&r.image), "window");
 }
+
+/// TONE2 (temporary LightTable fork process V1003): Highlights weighted relative to the frame's own key render alike
+/// on both, whole and windowed, on a frame whose brightest tones sit in the midtones (where V1003 differs from V1001).
+#[test]
+fn tone2_frame_relative_highlights_match() {
+    if !gpu() {
+        return;
+    }
+    let raw = SourceInfo { raw: true, ..Default::default() };
+    let src = Arc::new(Rgb32f::from_fn(960, 640, |x, y| {
+        let v = match (x / 80 + y / 80) % 5 {
+            0 => 0.12,
+            1 | 2 => 0.03,
+            _ => 0.006,
+        } * (1.0 + 0.05 * ((x * 7 + y * 13) % 5) as f32);
+        [v * 1.1, v, v * 0.85]
+    }));
+    let req = RenderRequest::fit(960, 640);
+    let mut s = DevelopSettings { process: Process::V1003.version(), ..DevelopSettings::default() };
+    s.light.highlights = -80.0;
+    check("tone2 highlights -80", &src, &raw, &s, &req);
+    let old = DevelopSettings { process: Process::V1001.version(), ..s.clone() };
+    let (a, b) = (render(&src, &raw, &s, &req).image, render(&src, &raw, &old, &req).image);
+    assert_ne!(a.data, b.data, "V1003 moves these highlights more than V1001");
+    let win = RenderRequest { window: Some(lightcraft_pipeline::PixelWindow { x: 200, y: 120, w: 320, h: 240 }), ..req };
+    check("tone2 highlights -80 windowed", &src, &raw, &s, &win);
+}

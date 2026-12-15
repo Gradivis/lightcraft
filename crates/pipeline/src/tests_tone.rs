@@ -442,3 +442,124 @@ fn tone1_highlights_move_a_low_key_raws_brightest_tones() {
     let (d0, dd) = (stats(&plain, dark.0, dark.1).0, stats(&down, dark.0, dark.1).0);
     assert!((dd - d0).abs() < 1.5, "dark ground {dd} vs {d0}");
 }
+
+/// TONE2 (temporary LightTable fork process V1003): a frame whose brightest tones (a fifth of it) sit at −0.6 EV over
+/// grey (a neon portrait's lit skin), over midtones at −2.6 EV (its upper quartile, the key) and a dark ground.
+fn mid_key() -> Rgb32f {
+    Rgb32f::from_fn(W, H, |x, _| match x {
+        x if x < W / 5 => [0.12; 3],
+        x if x < W / 2 => [0.03; 3],
+        _ => [0.004; 3],
+    })
+}
+
+fn tone2_key(src: &Rgb32f, s: &DevelopSettings, req: &RenderRequest) -> Option<f32> {
+    crate::plan(src, &SourceInfo::default(), s, req).tone2_key
+}
+
+/// TONE2: Highlights' window follows the frame's own key (its upper quartile): a uniformly brighter or darker frame
+/// moves it by as many stops; it is read only from V1003 on, and only when Highlights is used.
+#[test]
+fn tone2_key_is_relative_to_the_frame() {
+    let req = RenderRequest::fit(W, H);
+    let s = with_on(Process::V1003, "light.highlights", -60.0);
+    let scaled = |k: f32| Rgb32f::from_fn(W, H, |x, y| mid_key().get(x, y).map(|v| v * k));
+    let base = tone2_key(&mid_key(), &s, &req).expect("V1003 with Highlights reads the key");
+    assert!((base - (0.03f32 / crate::tone::GREY).log2()).abs() < 0.05, "key {base}");
+    for (k, stops) in [(2.0f32, 1.0f32), (0.25, -2.0)] {
+        let moved = tone2_key(&scaled(k), &s, &req).expect("key");
+        assert!((moved - base - stops).abs() < 0.02, "×{k}: {moved} vs {base}");
+    }
+    assert_eq!(tone2_key(&mid_key(), &with_on(Process::V1001, "light.highlights", -60.0), &req), None);
+    assert_eq!(tone2_key(&mid_key(), &on(Process::V1003), &req), None);
+}
+
+/// TONE2: below V1003 nothing reads the frame's key, so V1001's Highlights render as TONE1 left them; without
+/// Highlights V1003 renders as V1001.
+#[test]
+fn tone2_leaves_v1001_and_untouched_highlights_alone() {
+    let render_on = |s: &DevelopSettings| render(&mid_key(), &SourceInfo::default(), s, &RenderRequest::fit(W, H)).image;
+    let info = SourceInfo::default();
+    let s = with_on(Process::V1001, "light.highlights", -80.0);
+    let frame = crate::geometry::Frame::new(W, H, &s, false);
+    let fp = crate::finish::FinishParams::new(crate::finish::FinishParamsInput {
+        settings: &s,
+        frame: &frame,
+        info: &info,
+        image_size: (W, H),
+        px_per_long: W as f64,
+        air_pre: 0.0,
+        tone2_key: Some(0.0),
+        space: crate::OutputSpace::Srgb,
+        draft: false,
+    });
+    assert_eq!(fp.tone2, None, "V1001 ignores a key");
+    assert_eq!(render_on(&on(Process::V1001)).data, render_on(&on(Process::V1003)).data);
+    let mut shadows = on(Process::V1001);
+    controls::set(&mut shadows, "light.shadows", 60.0);
+    let mut shadows3 = shadows.clone();
+    shadows3.process = Process::V1003.version();
+    assert_eq!(render_on(&shadows).data, render_on(&shadows3).data, "Shadows alone is unchanged");
+}
+
+/// TONE2: Highlights −100 darkens a mid-key frame's brightest tones much more than V1001 did, still moves a bright
+/// frame's and a low-key raw's, and leaves the dark ground where it was.
+#[test]
+fn tone2_highlights_move_mid_key_bright_and_low_key_frames() {
+    let mean = |src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, x0: usize, x1: usize| {
+        stats(&render(src, info, s, &RenderRequest::fit(W, H)).image, x0, x1).0
+    };
+    let plain = SourceInfo::default();
+    let (lit, dark) = ((40, 200), (700, 1160));
+    let p0 = mean(&mid_key(), &plain, &on(Process::V1003), lit.0, lit.1);
+    let old = mean(&mid_key(), &plain, &with_on(Process::V1001, "light.highlights", -100.0), lit.0, lit.1);
+    let new = mean(&mid_key(), &plain, &with_on(Process::V1003, "light.highlights", -100.0), lit.0, lit.1);
+    assert!(p0 - new > 1.5 * (p0 - old) && p0 - new > 15.0, "mid key: plain {p0}, V1001 {old}, V1003 {new}");
+    let d0 = mean(&mid_key(), &plain, &on(Process::V1003), dark.0, dark.1);
+    let dd = mean(&mid_key(), &plain, &with_on(Process::V1003, "light.highlights", -100.0), dark.0, dark.1);
+    assert!((dd - d0).abs() < 1.5, "dark ground {dd} vs {d0}");
+    // a bright frame (the sky of `scene`)
+    let lit = (40, 540);
+    let (b0, bd) = (
+        mean(&scene(), &plain, &on(Process::V1003), lit.0, lit.1),
+        mean(&scene(), &plain, &with_on(Process::V1003, "light.highlights", -100.0), lit.0, lit.1),
+    );
+    assert!(bd < b0 - 12.0, "bright frame {bd} vs {b0}");
+    // TONE1's low-key raw
+    let knots = std::array::from_fn(|i| {
+        let x = 0.003 * 1.18f32.powi(i as i32);
+        [x, 1.0 - (-6.0 * x).exp()]
+    });
+    let raw = SourceInfo { raw: true, camera_tone: crate::tone::CameraTone::new(knots), ..SourceInfo::default() };
+    let low = Rgb32f::from_fn(W, H, |x, _| if x < W / 2 { [0.07; 3] } else { [0.004; 3] });
+    let (l0, ld) =
+        (mean(&low, &raw, &on(Process::V1003), lit.0, lit.1), mean(&low, &raw, &with_on(Process::V1003, "light.highlights", -100.0), lit.0, lit.1));
+    assert!(ld < l0 - 12.0, "low key {ld} vs {l0}");
+}
+
+/// TONE2: a window of the frame reads the whole frame's key, so it renders as the same pixels of the whole render.
+#[test]
+fn tone2_windowed_matches_the_whole_render() {
+    let s = with_on(Process::V1003, "light.highlights", -80.0);
+    let src = mid_key();
+    let win = crate::PixelWindow { x: 100, y: 150, w: 300, h: 260 };
+    let whole_req = RenderRequest::fit(W, H);
+    let win_req = RenderRequest { window: Some(win), ..RenderRequest::fit(W, H) };
+    assert_eq!(tone2_key(&src, &s, &whole_req), tone2_key(&src, &s, &win_req));
+    let whole = render(&src, &SourceInfo::default(), &s, &whole_req).image;
+    let part = render(&src, &SourceInfo::default(), &s, &win_req).image;
+    assert_eq!((part.width, part.height), (win.w, win.h));
+    let (mut max, mut sum) = (0u8, 0u64);
+    for y in 0..win.h {
+        for x in 0..win.w {
+            let (a, b) = (whole.data[(win.y + y) * W + win.x + x], part.data[y * win.w + x]);
+            for c in 0..3 {
+                let d = a[c].abs_diff(b[c]);
+                max = max.max(d);
+                sum += d as u64;
+            }
+        }
+    }
+    let mean = sum as f64 / (win.w * win.h * 3) as f64;
+    assert!(max <= 6 && mean <= 0.6, "max {max}, mean {mean:.3}");
+}

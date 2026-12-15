@@ -850,6 +850,7 @@ pub fn render(
         image_size: (w, h),
         px_per_long: plan.px_per_long,
         air_pre: prep.air,
+        tone2_key: plan.tone2_key,
         space: req.space,
         draft: req.quality == lightcraft_pipeline::Quality::Draft,
     });

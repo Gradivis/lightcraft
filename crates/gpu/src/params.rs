@@ -161,6 +161,10 @@ const FIELDS: &[(&str, usize)] = &[
     ("HL1", 1),
     // DET1 (temporary, LightTable fork process V1001): `FinishParams::det1`
     ("DET1", 1),
+    // TONE2 (temporary, LightTable fork process V1003): `FinishParams::tone2`, on, then its window's two edges
+    ("TONE2", 1),
+    ("TONE2_LO", 1),
+    ("TONE2_HI", 1),
 ];
 
 /// `(name, index)` of every field (for the WGSL constants).
@@ -373,6 +377,10 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     p.f("AIR_PRE", fp.air_pre);
     p.f("HL", fp.hl);
     p.b("TONE1_HL", fp.tone1_hl);
+    p.b("TONE2", fp.tone2.is_some());
+    let (tone2_lo, tone2_hi) = fp.tone2.unwrap_or((0.0, 0.0));
+    p.f("TONE2_LO", tone2_lo);
+    p.f("TONE2_HI", tone2_hi);
     p.f("SH", fp.sh);
     p.f("CLAR", fp.clar);
     p.f("TEX", fp.tex);

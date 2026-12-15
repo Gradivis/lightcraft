@@ -317,6 +317,8 @@ pub(crate) struct Prepared {
     pub chroma_blur: Option<Arc<Rgb32f>>,
     /// Airlight of `dark` (before exposure).
     pub air: f32,
+    /// TONE2: the whole frame's Highlights key before exposure ([`Plan::tone2_key`]).
+    pub tone2_key: Option<f32>,
     pub masks: Vec<masks::Evaluated>,
     /// Output pixels per unit of the source long edge.
     pub px_per_long: f64,
@@ -511,6 +513,10 @@ pub struct Plan<'a> {
     /// reduced size, for a windowed render (whose pixels hold a small part of it; see
     /// [`local::frame_context`]).
     pub frame_context: Option<Plane>,
+    /// TONE2 (temporary LightTable fork process V1003): the whole frame's key (log2 luminance over grey, before
+    /// exposure) Highlights is weighted relative to, from a small render of the whole frame so every window
+    /// and tile of it sees the same value ([`local::frame_key`]); `None` when nothing uses it.
+    pub tone2_key: Option<f32>,
 }
 
 /// Long edge of the small render a windowed render estimates the whole frame's airlight from.
@@ -518,6 +524,9 @@ const AIRLIGHT_PROXY_EDGE: usize = 384;
 /// Long edge of the small render a windowed render on Apple ProRAW reads Lightroom's Highlights /
 /// Shadows neighbourhood from ([`local::frame_context`]).
 const CONTEXT_PROXY_EDGE: usize = 512;
+
+/// Long edge of the small render the whole frame's Highlights key is read from ([`local::frame_key`]).
+const KEY_PROXY_EDGE: usize = 256;
 
 /// Resolve `s` against `src` for `req` (see [`Plan`]).
 pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &RenderRequest) -> Plan<'a> {
@@ -550,6 +559,14 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     let mut frame_context = None;
     let mut keep = None;
     let full = (frame.clone(), full_w, full_h);
+    let tone2_key = (s.process.process() >= lightcraft_develop::Process::V1003
+        && !lr_tone
+        && (s.light.highlights != 0.0 || s.masks.iter().any(|m| m.adjust.highlights != 0.0)))
+    .then(|| {
+        let k = (KEY_PROXY_EDGE as f64 / full_w.max(full_h) as f64).min(1.0);
+        let (pw, ph) = (((full_w as f64 * k).round() as usize).max(1), ((full_h as f64 * k).round() as usize).max(1));
+        local::frame_key(src, info, s, &frame, pw, ph)
+    });
     let (frame, w, h) = match req.window {
         Some(win) => {
             let win = win.clamped(full_w, full_h);
@@ -639,6 +656,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         full,
         lr_tone,
         frame_context,
+        tone2_key,
     }
 }
 
