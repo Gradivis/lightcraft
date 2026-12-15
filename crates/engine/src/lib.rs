@@ -1515,6 +1515,14 @@ impl Session {
         // Lens Blur is compared as stored, defaults left out, as on main: to_json_for_merge states them for copying only (issue #5190)
         old_json["lens_blur"] = serde_json::json!(old.lens_blur);
         new_json["lens_blur"] = serde_json::json!(new.lens_blur);
+        // ... except focusing by depth, stated so switching it back to its default is a change the
+        // synced photos receive; the depth map stays with its own photo, never synced (Lens Blur #5150 / #5152)
+        for (json, d) in [(&mut old_json, &*old), (&mut new_json, new)] {
+            json["lens_blur"]["depth"] = Value::Bool(d.lens_blur.depth);
+            if let Some(lens_blur) = json["lens_blur"].as_object_mut() {
+                lens_blur.remove("depth_map");
+            }
+        }
         let Some(mut delta) = json_delta(&old_json, &new_json) else { return Vec::new() };
         if let Some(o) = delta.as_object_mut() {
             for k in ["spots", "red_eye", "version", "process"] {
