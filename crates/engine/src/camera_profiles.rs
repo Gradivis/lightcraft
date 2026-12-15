@@ -61,11 +61,24 @@ pub struct CameraProfile {
     /// fitted before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<CameraTone>,
+    /// CP2 (LightTable fork, temporary): 1, the look photos from before process V1004 keep (left out of the file); 2,
+    /// a profile whose matrix comes from the camera's measured spectral sensitivities ([`Pool::fit`]), which photos on
+    /// V1004 and later take when their model has one ([`get_for`]).
+    #[serde(default = "first_generation", skip_serializing_if = "is_first_generation")]
+    pub generation: u32,
+}
+
+fn first_generation() -> u32 {
+    1
+}
+
+fn is_first_generation(generation: &u32) -> bool {
+    *generation == 1
 }
 
 impl CameraProfile {
     pub fn new(model: &str, files: usize, samples: usize, matrix: Mat3, hue_sat: Option<HsvTable>) -> CameraProfile {
-        CameraProfile { version: VERSION, model: model.to_owned(), files, samples, matrix: matrix.0, hue_sat, tone: None }
+        CameraProfile { version: VERSION, model: model.to_owned(), files, samples, matrix: matrix.0, hue_sat, tone: None, generation: 1 }
     }
 
     /// The profile with its pooled tone curve.
@@ -88,7 +101,7 @@ impl CameraProfile {
             let len = t.hue_divisions.checked_mul(t.sat_divisions).and_then(|n| n.checked_mul(t.val_divisions));
             dims && len == Some(t.data.len()) && t.data.iter().flatten().all(|v| v.is_finite()) && t.data.iter().all(|e| e[1] >= 0.0 && e[2] >= 0.0)
         });
-        self.version == VERSION && !self.model.is_empty() && matrix && table
+        self.version == VERSION && !self.model.is_empty() && matrix && table && (1..=2).contains(&self.generation)
     }
 }
 
@@ -170,10 +183,13 @@ fn bundled(model: &str) -> Option<CameraProfile> {
     parse(json.as_bytes(), &format!("built-in profile {model}")).inspect_err(|e| eprintln!("lightcraft: ignoring camera profile {e}")).ok()
 }
 
-/// Write `profile` to `dir` (created if needed) as `<model>.json`; returns the path.
+/// Write `profile` to `dir` (created if needed) as `<model>.json`, a second-generation one as `<model>-gen2.json`
+/// (beside the first, which older photos keep); returns the path.
 pub fn save(profile: &CameraProfile, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join(file_name(&profile.model));
+    let name = file_name(&profile.model);
+    let name = if profile.generation == 1 { name } else { name.replace(".json", &format!("-gen{}.json", profile.generation)) };
+    let path = dir.join(name);
     let json = serde_json::to_vec_pretty(profile).map_err(|e| e.to_string())?;
     // a fresh temp file renamed over the profile: never a fixed `.tmp` name, which a planted link
     // would have written through
@@ -197,9 +213,9 @@ pub fn save(profile: &CameraProfile, dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Profiles already read, per folder they were read from and model: a lookup pointed at another
+/// Profiles already read, per folder they were read from, model and generation: a lookup pointed at another
 /// folder (a test's temporary directory) must not return the profile read from this one.
-type Cache = HashMap<(Option<PathBuf>, String), Option<Arc<CameraProfile>>>;
+type Cache = HashMap<(Option<PathBuf>, String, u32), Option<Arc<CameraProfile>>>;
 
 fn cache() -> &'static Mutex<Cache> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
@@ -208,7 +224,15 @@ fn cache() -> &'static Mutex<Cache> {
 
 /// The profile for camera `model`: from [`dir`], else built in; read once per process.
 pub fn get(model: &str) -> Option<Arc<CameraProfile>> {
-    get_from(model, dir().as_deref())
+    get_for(model, false)
+}
+
+/// CP2 (LightTable fork, temporary): [`get`] for a photo whose process takes the second-generation look (`gen2`,
+/// `DevelopSettings::camera_look_gen2`): the model's second-generation profile, else its first, as for older photos.
+pub fn get_for(model: &str, gen2: bool) -> Option<Arc<CameraProfile>> {
+    let directory = dir();
+    let second = if gen2 { get_from(model, directory.as_deref(), 2) } else { None };
+    second.or_else(|| get_from(model, directory.as_deref(), 1))
 }
 
 /// The profile for camera `model` read from `directory`, else built in; read once per process for
@@ -217,7 +241,7 @@ pub fn get(model: &str) -> Option<Arc<CameraProfile>> {
 /// `directory` is the profile folder to search for a local profile; [`dir`] resolves it from
 /// [`LIGHTCRAFT_CAMERA_PROFILES`] or the config folder. Separating it lets tests point the lookup
 /// at a temporary directory without changing process environment variables.
-fn get_from(model: &str, directory: Option<&Path>) -> Option<Arc<CameraProfile>> {
+fn get_from(model: &str, directory: Option<&Path>, generation: u32) -> Option<Arc<CameraProfile>> {
     let model = model.trim();
     if model.is_empty() {
         return None;
@@ -228,7 +252,7 @@ fn get_from(model: &str, directory: Option<&Path>) -> Option<Arc<CameraProfile>>
     // aliases, so a local profile saved under either spelling is found
     // instead of falling back to the bundled profile.
     let model = canonical_model(model);
-    let key = (directory.map(Path::to_path_buf), model.to_owned());
+    let key = (directory.map(Path::to_path_buf), model.to_owned(), generation);
 
     // Refresh the cache key to detect external profile additions/removals before consulting the cache.
     cache_key_at(directory, Instant::now());
@@ -258,14 +282,14 @@ fn get_from(model: &str, directory: Option<&Path>) -> Option<Arc<CameraProfile>>
             }
             ranked.sort();
             for (_, path) in ranked {
-                if let Some(p) = load(&path).ok().filter(|p| normalize_for_local_match(&p.model) == needle) {
+                if let Some(p) = load(&path).ok().filter(|p| normalize_for_local_match(&p.model) == needle && p.generation == generation) {
                     return Some(Arc::new(p));
                 }
             }
             None
         })
     };
-    let profile = profile.or_else(|| bundled(model).map(Arc::new));
+    let profile = profile.or_else(|| bundled(model).filter(|p| p.generation == generation).map(Arc::new));
     cache.insert(key, profile.clone());
     profile
 }
@@ -362,6 +386,14 @@ fn cache_key_for(directory: Option<&Path>) -> u64 {
     h.finish().0 as u64
 }
 
+/// CP2: white-balanced camera RGB → linear Rec.2020 from `model`'s measured matrices (`lightcraft_raw::spectral`), its
+/// daylight forward matrix adapted from D50 by Bradford: white stays white. `None` for a model without them.
+fn spectral_matrix(model: &str) -> Option<Mat3> {
+    use lightcraft_color::{D50, D65, REC2020, bradford};
+    let camera = lightcraft_raw::spectral::find(None, model)?;
+    Some(REC2020.from_xyz().mul(&bradford(D50, D65)).mul(&camera.forward_matrix[1]))
+}
+
 /// Per camera model: the photos read and their pooled colour pairs and tone samples.
 #[derive(Default)]
 pub struct Pool {
@@ -429,6 +461,13 @@ impl Pool {
             .into_iter()
             .filter(|(_, m)| m.files >= min_files)
             .map(|(model, m)| {
+                // CP2 (LightTable fork, temporary): a model with measured spectral sensitivities takes its matrix from
+                // them, and only its table and tone curve from the camera JPEGs (a second-generation profile)
+                if let Some(matrix) = spectral_matrix(model) {
+                    let hue_sat = crate::camera_preview::fit_hue_sat_interior(&m.pairs, &matrix);
+                    let tone = crate::camera_preview::fit_profile_tone(&m.tone, &matrix);
+                    return Ok(CameraProfile { generation: 2, ..CameraProfile::new(model, m.files, m.pairs.len(), matrix, hue_sat).with_tone(tone) });
+                }
                 let (matrix, hue_sat) = crate::camera_preview::fit_profile(&m.pairs).ok_or_else(|| format!("{model}: no usable colour fit"))?;
                 let tone = crate::camera_preview::fit_profile_tone(&m.tone, &matrix);
                 Ok(CameraProfile::new(model, m.files, m.pairs.len(), matrix, hue_sat).with_tone(tone))
@@ -680,12 +719,12 @@ mod tests {
         saved.model = model.clone();
 
         // A lookup before anything is saved caches the miss.
-        assert!(get_from(&model, Some(&isolated)).is_none(), "no profile saved yet");
+        assert!(get_from(&model, Some(&isolated), 1).is_none(), "no profile saved yet");
 
         // Saving replaces the on-disk file that the lookup reads.
         let saved_path = save(&saved, &isolated).unwrap();
 
-        assert_eq!(get_from(&model, Some(&isolated)).as_deref(), Some(&saved), "a profile saved after the first lookup must be returned");
+        assert_eq!(get_from(&model, Some(&isolated), 1).as_deref(), Some(&saved), "a profile saved after the first lookup must be returned");
         let _ = std::fs::remove_file(saved_path);
         let _ = std::fs::remove_dir_all(&isolated);
     }
@@ -696,12 +735,12 @@ mod tests {
         let alias = format!("TESTALIAS {} {stamp}", std::process::id());
         let saved_model = alias.replace(' ', "_");
         assert_eq!(file_name(&alias), file_name(&saved_model));
-        cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((None, alias.clone()), None);
+        cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((None, alias.clone(), 1), None);
         let dir = std::env::temp_dir().join(format!("lc-camera-profile-alias-{}-{stamp}", std::process::id()));
         let mut saved = profile();
         saved.model = saved_model;
         save(&saved, &dir).unwrap();
-        let still_cached = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&(None, alias.clone()));
+        let still_cached = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&(None, alias.clone(), 1));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!still_cached, "saving a profile must invalidate the cached miss for {alias:?}, which maps to the same file");
     }
@@ -729,17 +768,17 @@ mod tests {
 
         // Point the lookup at the temporary directory so it finds the local profile
         // instead of the bundled one.
-        let found = get_from("Nikon Z 6-2", Some(&dir));
+        let found = get_from("Nikon Z 6-2", Some(&dir), 1);
         assert!(found.is_some(), "Nikon Z 6-2 should find local NIKON Z 6_2 profile");
         assert_eq!(found.as_ref().unwrap().model, "NIKON Z 6_2");
         assert_eq!(found.as_ref().unwrap().files, 10, "the local NIKON Z 6_2 profile, not the bundled one, must be used");
 
-        let found = get_from("Nikon Z 6 2", Some(&dir));
+        let found = get_from("Nikon Z 6 2", Some(&dir), 1);
         assert!(found.is_some(), "Nikon Z 6 2 should find local NIKON Z 6_2 profile");
         assert_eq!(found.as_ref().unwrap().model, "NIKON Z 6_2");
         assert_eq!(found.as_ref().unwrap().files, 10, "the local NIKON Z 6_2 profile, not the bundled one, must be used");
 
-        let found = get_from("NIKON Z 6-2", Some(&dir));
+        let found = get_from("NIKON Z 6-2", Some(&dir), 1);
         assert!(found.is_some(), "NIKON Z 6-2 should find local NIKON Z 6_2 profile");
         assert_eq!(found.as_ref().unwrap().model, "NIKON Z 6_2");
         assert_eq!(found.as_ref().unwrap().files, 10, "the local NIKON Z 6_2 profile, not the bundled one, must be used");
@@ -764,7 +803,7 @@ mod tests {
         let path = save(&local, &dir).unwrap();
         assert_eq!(path.file_name().unwrap(), "NIKON_Z_8.json");
 
-        let found = get_from("NIKON Z8", Some(&dir));
+        let found = get_from("NIKON Z8", Some(&dir), 1);
         assert!(found.is_some(), "NIKON Z8 should find a NIKON Z 8 profile");
         assert_eq!(found.unwrap().files, 1, "the local NIKON Z 8 profile, not the bundled one, must be used");
 
@@ -783,7 +822,7 @@ mod tests {
         let path = save(&local, &dir).unwrap();
         assert_eq!(path.file_name().unwrap(), "NIKON_Z8.json");
 
-        let found = get_from("NIKON Z 8", Some(&dir)).expect("a NIKON Z 8 profile");
+        let found = get_from("NIKON Z 8", Some(&dir), 1).expect("a NIKON Z 8 profile");
         assert_eq!(found.files, 2, "the local NIKON Z8 profile, not the bundled NIKON Z 8 one, must be used");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -820,7 +859,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let dir_for_lookup = dir.clone();
         std::thread::spawn(move || {
-            let found = get_from("NIKON D5300", Some(&dir_for_lookup));
+            let found = get_from("NIKON D5300", Some(&dir_for_lookup), 1);
             let _ = tx.send(found.map(|profile| profile.files));
         });
 
@@ -844,5 +883,64 @@ mod tests {
         let after = cache_key_at(Some(&profiles_dir), now + RESCAN_EVERY);
         let _ = std::fs::remove_dir_all(&profiles_dir);
         assert_ne!(before, after, "a profile added outside save() must change the render cache key");
+    }
+
+    /// CP2: a second-generation profile lives beside the first, is found only for a photo that asks for it, and a
+    /// photo that asks for it falls back to the first when its model has no second.
+    #[test]
+    fn second_generation_profiles_are_separate_from_the_first() {
+        let dir = std::env::temp_dir().join(format!("lc-camera-gen2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = profile();
+        let second = CameraProfile { generation: 2, files: 99, ..profile() };
+        let path = save(&second, &dir).unwrap();
+        assert_ne!(path.file_name(), save(&first, &dir).unwrap().file_name(), "the first generation's file is kept");
+        assert_eq!(get_from(&first.model, Some(&dir), 1).as_deref(), Some(&first));
+        assert_eq!(get_from(&first.model, Some(&dir), 2).as_deref(), Some(&second));
+        assert!(serde_json::to_value(&first).unwrap().get("generation").is_none(), "a first-generation file keeps its JSON");
+        let mut bad = second.clone();
+        bad.generation = 3;
+        std::fs::write(dir.join("bad.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(load(&dir.join("bad.json")).is_err(), "an unknown generation");
+        assert!(get_from("ILCE-7M4", None, 2).is_none() && get_from("ILCE-7M4", None, 1).is_some(), "built-in profiles are first-generation");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CP2: calibrating a model with measured spectral sensitivities keeps their matrix and learns the table only from
+    /// camera JPEG colours inside sRGB: a JPEG that clips saturated reds onto the sRGB edge (and so reads as pulling
+    /// them down) leaves no cut or turn at the table's edge, while an interior colour the JPEG shifts is learnt.
+    #[test]
+    fn spectral_calibration_keeps_the_measured_matrix_and_relaxes_the_edge() {
+        let model = "Canon EOS 5D Mark III";
+        let matrix = spectral_matrix(model).expect("a measured camera");
+        assert!(matrix.apply([1.0; 3]).iter().all(|v| (v - 1.0).abs() < 1e-3), "white stays white");
+        let to_camera = matrix.inverse().unwrap();
+        let mut pairs = Vec::new();
+        for i in 0..40_000 {
+            let f = |k: u32| ((i * k) % 997) as f64 / 997.0;
+            let scene = [0.02 + 0.9 * f(7), 0.02 + 0.9 * f(13), 0.02 + 0.9 * f(31)];
+            let mut jpeg = scene;
+            // the camera turns greens towards yellow (hue down) inside sRGB
+            if scene[1] > scene[0] && scene[1] > scene[2] {
+                jpeg[0] = scene[0] + 0.3 * (scene[1] - scene[0]);
+            }
+            // and clips everything onto the sRGB edge: what lies past it reads as desaturated
+            let srgb_lin = lightcraft_color::SRGB.from_xyz().mul(&lightcraft_color::REC2020.to_xyz());
+            let clipped = srgb_lin.apply(jpeg).map(|v| v.clamp(0.0, 1.0));
+            let jpeg = srgb_lin.inverse().unwrap().apply(clipped).map(|v| v * 0.6);
+            pairs.push((to_camera.apply(scene), jpeg));
+        }
+        let pool = Pool { models: HashMap::from([(model.to_owned(), Model { files: 5, tone_files: 0, pairs, tone: Vec::new() })]) };
+        let fitted = pool.fit(5).remove(0).unwrap();
+        assert_eq!((fitted.generation, fitted.matrix()), (2, matrix));
+        let table = fitted.hue_sat.expect("a table");
+        let entry = |hue: f64, sat: usize| {
+            let h = (hue / 5.0).round() as usize % table.hue_divisions;
+            (0..table.val_divisions).map(|v| table.data[(v * table.hue_divisions + h) * table.sat_divisions + sat]).collect::<Vec<_>>()
+        };
+        let red = entry(0.0, 4).into_iter().chain(entry(350.0, 4)).collect::<Vec<_>>();
+        assert!(red.iter().all(|e| e[0].abs() < 1e-3 && e[1] >= 1.0 - 1e-3), "saturated red not pulled down or turned: {red:?}");
+        assert!(entry(120.0, 2).iter().any(|e| e[0] < -1.0), "the interior green's shift is learnt: {:?}", entry(120.0, 2));
+        assert!(entry(30.0, 2).iter().all(|e| e[0].abs() < 1e-3 && (e[1] - 1.0).abs() < 1e-3), "skin hues kept");
     }
 }

@@ -207,6 +207,94 @@ pub(super) fn fit_hue_sat(pairs: &[([f64; 3], [f64; 3])], matrix: &Mat3) -> Opti
     })
 }
 
+/// CP2 (LightTable fork, temporary): a camera JPEG pixel teaches the second-generation table only when it lies inside
+/// sRGB, away from where the JPEG clipped: brightest channel at most this (sRGB-encoded) …
+const INTERIOR_MAX: f64 = 0.92;
+
+/// … and an sRGB saturation (`1 - min / max`, encoded) at most this.
+const INTERIOR_SATURATION: f64 = 0.9;
+
+/// The table's sRGB saturation (as [`INTERIOR_SATURATION`], above 1 outside sRGB) over which a node relaxes to identity.
+const EDGE_RAMP: (f64, f64) = (0.85, 1.0);
+
+/// Table hues (ProPhoto HSV, degrees) kept at identity, full between the inner pair, none outside the outer: skin.
+const SKIN_HUES: [f64; 4] = [20.0, 25.0, 70.0, 75.0];
+
+/// sRGB saturation of a linear sRGB colour, encoded: 0 grey, 1 on the edge of the gamut, above 1 outside it.
+fn srgb_saturation(lin: [f64; 3]) -> Option<f64> {
+    let (max, min) = (lin[0].max(lin[1]).max(lin[2]), lin[0].min(lin[1]).min(lin[2]));
+    if !(max > 0.0 && min.is_finite()) {
+        return None;
+    }
+    let ratio = min / max;
+    Some(if ratio < 0.0 { 1.0 - ratio } else { 1.0 - f64::from(lightcraft_color::transfer::linear_to_srgb(ratio as f32)) })
+}
+
+/// The `pairs` whose camera JPEG pixel (linear Rec.2020) lies inside sRGB, away from where the JPEG clipped.
+fn interior(pairs: &[([f64; 3], [f64; 3])]) -> Vec<([f64; 3], [f64; 3])> {
+    use lightcraft_color::{REC2020, SRGB};
+    let to_srgb = SRGB.from_xyz().mul(&REC2020.to_xyz());
+    pairs
+        .iter()
+        .filter(|(_, y)| {
+            let lin = to_srgb.apply(*y);
+            let max = lin[0].max(lin[1]).max(lin[2]);
+            f64::from(lightcraft_color::transfer::linear_to_srgb(max as f32)) <= INTERIOR_MAX
+                && srgb_saturation(lin).is_some_and(|s| s <= INTERIOR_SATURATION)
+        })
+        .copied()
+        .collect()
+}
+
+fn smoothstep(lo: f64, hi: f64, x: f64) -> f64 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CP2: the hue/saturation table of a second-generation camera profile, after the camera's measured `matrix`. Fitted
+/// ([`fit_hue_sat`]) only on the pairs whose camera JPEG pixel lies inside sRGB (the JPEG clips saturated colour onto
+/// the sRGB edge, which taught the first generation to pull such reds down), then relaxed to identity towards the sRGB
+/// edge and beyond it (keeping, on the edge, the saturation boost of the colour just inside), and at skin hues of low
+/// and middle saturation (the measured matrix renders skin as it is).
+pub(crate) fn fit_hue_sat_interior(pairs: &[([f64; 3], [f64; 3])], matrix: &Mat3) -> Option<HsvTable> {
+    use lightcraft_color::{D50, D65, PROPHOTO, SRGB, bradford};
+    let inside = interior(pairs);
+    let mut table = fit_hue_sat(&inside, matrix)?;
+    let prophoto_to_srgb = SRGB.from_xyz().mul(&bradford(D50, D65)).mul(&PROPHOTO.to_xyz());
+    let (hues, sats) = (table.hue_divisions, table.sat_divisions);
+    let mut lifted = vec![None; table.data.len()];
+    for (index, entry) in table.data.iter_mut().enumerate() {
+        let (h, s) = (index / sats % hues, index % sats);
+        let (hue, sat) = (h as f64 * 360.0 / hues as f64, s as f64 / (sats - 1).max(1) as f64);
+        let edge = srgb_saturation(prophoto_to_srgb.apply(hsv_to_rgb(hue, sat))).map_or(1.0, |e| smoothstep(EDGE_RAMP.0, EDGE_RAMP.1, e));
+        let skin_hue = smoothstep(SKIN_HUES[0], SKIN_HUES[1], hue) * (1.0 - smoothstep(SKIN_HUES[2], SKIN_HUES[3], hue));
+        let skin = skin_hue * (1.0 - smoothstep(0.5, 1.0, sat));
+        let keep = ((1.0 - edge) * (1.0 - skin)) as f32;
+        *entry = [entry[0] * keep, 1.0 + (entry[1] - 1.0) * keep, 1.0 + (entry[2] - 1.0) * keep];
+        // on the edge itself a colour keeps the saturation boost of the one less saturated (Canon's saturated reds
+        // inside sRGB), never a cut: the JPEG gives no evidence there, and identity left LED reds short of colour
+        if edge >= 1.0 && s > 0 {
+            lifted[index] = Some(index - 1);
+        }
+    }
+    for (index, from) in lifted.into_iter().enumerate() {
+        if let Some(from) = from {
+            let boost = table.data[from][1].max(1.0);
+            table.data[index][1] = table.data[index][1].max(boost);
+        }
+    }
+    Some(table)
+}
+
+/// RGB of HSV `hue` (degrees) and `sat` at value 1.
+fn hsv_to_rgb(hue: f64, sat: f64) -> [f64; 3] {
+    let channel = |n: f64| {
+        let k = (n + hue / 60.0).rem_euclid(6.0);
+        1.0 - sat * k.min(4.0 - k).clamp(0.0, 1.0)
+    };
+    [channel(5.0), channel(3.0), channel(1.0)]
+}
+
 /// Kernel width of the chroma curve's nodes (display luminance) and the weight at which a node
 /// keeps half of its estimate.
 const CHROMA_KERNEL: f64 = 0.08;
@@ -270,3 +358,4 @@ pub(super) fn fit_chroma(pairs: &[([f64; 3], [f64; 3])], look: &CameraLook) -> O
     }
     (after.is_finite() && after < before).then_some(fitted)
 }
+
