@@ -442,3 +442,44 @@ fn tone1_highlights_move_a_low_key_raws_brightest_tones() {
     let (d0, dd) = (stats(&plain, dark.0, dark.1).0, stats(&down, dark.0, dark.1).0);
     assert!((dd - d0).abs() < 1.5, "dark ground {dd} vs {d0}");
 }
+
+/// HL1 on V18 (temporary LightTable fork, drop with HL1): a saturated colour HL1 leaves above white in a channel goes
+/// through the curve stage as the same colour scaled down to white, then back, so Whites shifts it as it shifts that
+/// colour; upstream's stage would curve its clamped, paler copy and add the rest back. Within white, and without HL1,
+/// the stage is upstream's.
+#[test]
+fn hl1_curve_stage_moves_a_colour_above_white_as_one_at_white() {
+    use crate::curve_stage::CurveStage;
+    use crate::finish::hl1_curve_stage;
+    let mut s = DevelopSettings { process: Process::V18.version(), ..Default::default() };
+    s.light.whites = -60.0;
+    let stage = CurveStage::new(&s).unwrap();
+    let to_pro = crate::light_v3::prophoto_matrices().0;
+    let pro_max = |d: [f32; 3]| {
+        let p: [f32; 3] = std::array::from_fn(|i| to_pro[i][0] * d[0] + to_pro[i][1] * d[1] + to_pro[i][2] * d[2]);
+        p[0].max(p[1]).max(p[2])
+    };
+    let pale = [0.6, 0.5, 0.45];
+    assert!(pro_max(pale) < 1.0);
+    assert_eq!(hl1_curve_stage(&stage, pale, true, &to_pro), stage.apply(pale), "within white: upstream's");
+    // an LED red past the peak as HL1's tone stage leaves it: luminance under 1, red well above
+    let hot = [2.4f32, 0.3, 0.15];
+    let k = pro_max(hot);
+    assert!(k > 1.5);
+    assert_eq!(hl1_curve_stage(&stage, hot, false, &to_pro), stage.apply(hot), "without HL1: upstream's");
+    let out = hl1_curve_stage(&stage, hot, true, &to_pro);
+    let at_white = stage.apply(hot.map(|v| v / k));
+    for i in 0..3 {
+        assert!((out[i] - at_white[i] * k).abs() < 1e-5, "{out:?} vs {at_white:?} x {k}");
+    }
+    // a curve that lowers white (0.8 encoded, about 0.61 linear) lowers the colour above white as it lowers white;
+    // upstream's stage curved only the clamped part (red 2.4 to 1.94) and shifted its hue (G/R 0.125 to 0.08)
+    s.light.whites = 0.0;
+    s.curve.master = vec![lightcraft_geom::Point::new(0.0, 0.0), lightcraft_geom::Point::new(1.0, 0.8)];
+    let stage = CurveStage::new(&s).unwrap();
+    let (out, upstream) = (hl1_curve_stage(&stage, hot, true, &to_pro), stage.apply(hot));
+    assert!((out[0] / hot[0] - 0.61).abs() < 0.03, "{out:?}");
+    assert!(upstream[0] > out[0] + 0.3, "{upstream:?} vs ours {out:?}");
+    let ratio = |c: [f32; 3]| c[1] / c[0];
+    assert!((ratio(out) - ratio(stage.apply(hot.map(|v| v / k)))).abs() < 1e-5);
+}

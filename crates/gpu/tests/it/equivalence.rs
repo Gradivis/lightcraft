@@ -970,6 +970,28 @@ fn gam1_bright_led_reds_keep_their_chroma_on_both() {
     assert!(new < 0.75 * old, "G/R latest {new} vs V4 {old}");
 }
 
+/// HL1 on V18 (temporary LightTable fork): with Whites and a curve on, the colours HL1 leaves above white in a channel
+/// (the LED reds and oranges past the peak) go through the curve stage scaled to white and back, the same on the GPU.
+#[test]
+fn hl1_curve_stage_scales_colours_above_white_on_both() {
+    if !gpu() {
+        return;
+    }
+    let src = Arc::new(Rgb32f::from_fn(320, 240, |x, y| {
+        let e = 2f32.powf(x as f32 / 64.0 - 2.0);
+        match y / 80 {
+            0 => [0.5 * e, 0.03 * e, 0.012 * e],
+            1 => [0.45 * e, 0.2 * e, 0.02 * e],
+            _ => [0.4 * e, 0.42 * e, 0.5 * e],
+        }
+    }));
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    s.light.whites = -60.0;
+    s.curve.lights = 30.0;
+    check("hl1 curve stage", &src, &info, &s, &RenderRequest::fit(320, 240));
+}
+
 /// Black pixels have no hue. The GPU's `atan2(0, 0)` is undefined (NaN on some GPUs), which made
 /// every exactly black pixel NaN once a colour tool ran, and a lightening vignette then showed it:
 /// the CPU lifted the black corners, the GPU left them black.

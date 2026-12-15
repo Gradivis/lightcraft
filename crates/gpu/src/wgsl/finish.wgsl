@@ -979,7 +979,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // --- process V18: Whites and the tone curves
     if (pu(F_STAGE) != 0u) {
-        d = curve_stage(d);
+        // HL1 on V18 (temporary LightTable fork): `finish::hl1_curve_stage`
+        var k = 1.0;
+        if (pu(F_HL1) != 0u) {
+            let p = mul3(PRO_FROM_2020, d);
+            k = max(1.0, max(p.x, max(p.y, p.z)));
+        }
+        d = curve_stage(d / k) * k;
     }
 
     // --- colour
