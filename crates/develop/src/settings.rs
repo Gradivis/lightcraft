@@ -134,12 +134,17 @@ pub enum Process {
     V18,
     /// V18 with signed shadow samples retained through RAW joint colour noise reduction.
     V19,
+    /// V19, with a raw's sharpening Amount acting about as strongly as Camera Raw's
+    /// (`lightcraft_pipeline::finish::DET1_SHARPEN_GAIN`). LightTable's fork (DET1, temporary): numbered far past
+    /// upstream's processes, and placed after V19, so every upstream `>= V18` / `>= V19` gate is on for it and a future
+    /// upstream V20 can never be read as this one.
+    V1001,
 }
 
 impl Process {
     /// Every process, oldest first (`ProcessVersion(9)` names none and renders as V8; 11 and 12 name none and
-    /// render as V10).
-    pub const ALL: [Process; 16] = [
+    /// render as V10; 20 to 1000 name none and render as V19).
+    pub const ALL: [Process; 17] = [
         Process::V1,
         Process::V2,
         Process::V3,
@@ -156,8 +161,9 @@ impl Process {
         Process::V17,
         Process::V18,
         Process::V19,
+        Process::V1001,
     ];
-    pub const LATEST: Process = Process::V19;
+    pub const LATEST: Process = Process::V1001;
 
     pub const fn version(self) -> ProcessVersion {
         match self {
@@ -177,6 +183,7 @@ impl Process {
             Process::V17 => ProcessVersion(17),
             Process::V18 => ProcessVersion(18),
             Process::V19 => ProcessVersion(19),
+            Process::V1001 => ProcessVersion(1001),
         }
     }
 }
