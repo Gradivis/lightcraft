@@ -45,7 +45,7 @@ impl DevelopSettings {
     /// clear the target's setting, and a partial `channel_mixer` would otherwise zero the coefficients it doesn't name,
     /// a mix returning to the identity would not sync, and a preset applied at an amount would not find its base value
     /// (issue #2158). The stored JSON leaves these defaults out so existing settings keep their hashes. Lens Blur's
-    /// depth is stated too; the stored depth map is left out: it stays with its own photo.
+    /// depth and Bokeh are stated too; the stored depth map is left out: it stays with its own photo.
     pub fn to_json_for_merge(&self) -> Value {
         let mut v = self.to_json();
         if let Some(detail) = v.get_mut("detail").and_then(Value::as_object_mut) {
@@ -75,6 +75,8 @@ impl DevelopSettings {
             // Focusing by depth is left out while off too: a copy from a photo without it must switch it off. The
             // depth map is never carried nor cleared: like spots, it belongs to the pixels of the photo it was made for
             lens_blur.insert("depth".into(), Value::Bool(b.depth));
+            // A Circle bokeh is left out too: a copy from a photo with one must turn another shape back into a circle
+            lens_blur.insert("bokeh".into(), serde_json::json!(b.bokeh));
             lens_blur.remove("depth_map");
         }
         if let (Some(o), Ok(m)) = (v.as_object_mut(), serde_json::to_value(self.channel_mixer)) {
@@ -480,6 +482,26 @@ mod tests {
     }
 
     #[test]
+    fn a_circle_bokeh_is_not_serialized_so_existing_hashes_stay() {
+        let mut s = DevelopSettings::default();
+        s.lens_blur.enabled = true;
+        s.lens_blur.amount = 40.0;
+        assert!(s.to_json()["lens_blur"].get("bokeh").is_none(), "Circle must not change the settings JSON or hash64");
+        for b in Bokeh::ALL.into_iter().skip(1) {
+            let mut shaped = s.clone();
+            shaped.lens_blur.bokeh = b;
+            assert!(shaped.to_json()["lens_blur"].get("bokeh").is_some(), "{b:?}");
+            assert_ne!(shaped.hash64(), s.hash64(), "{b:?}");
+            assert_eq!(DevelopSettings::from_json(&shaped.to_json()).unwrap(), shaped);
+        }
+        let read = |v: &str| s.merged(&json!({"lens_blur": {"bokeh": v}})).unwrap().lens_blur.bokeh;
+        assert_eq!(read("blades5"), Bokeh::Blades5);
+        assert_eq!(read("catEye"), Bokeh::CatEye);
+        // a shape this build doesn't know is a circle
+        assert_eq!(read("heart"), Bokeh::Circle);
+    }
+
+    #[test]
     fn hdr_peak_is_finite_for_a_non_finite_headroom() {
         let mut h = Hdr { enabled: true, max_ev: f64::NAN, ..Hdr::default() };
         assert_eq!(h.peak(), (Hdr::DEFAULT_MAX_EV as f32).exp2());
@@ -646,6 +668,18 @@ mod tests {
         target.lens_blur.area = Some(FocusArea { center: lightcraft_geom::Point::new(0.3, 0.4), rx: 0.1, ry: 0.1 });
         let group = presets::extract_groups(&source, &[presets::SettingsGroup::LensBlur]);
         assert_eq!(presets::apply_partial(&target, &group, 1.0).lens_blur, source.lens_blur);
+    }
+
+    #[test]
+    fn copying_a_circle_bokeh_over_a_ring_makes_it_a_circle() {
+        let mut target = DevelopSettings::default();
+        target.lens_blur.bokeh = Bokeh::Ring;
+        let source = DevelopSettings::default();
+        assert!(source.to_json()["lens_blur"].get("bokeh").is_none(), "the stored JSON still leaves a circle out");
+        let pasted = target.merged(&source.to_json_for_merge()).unwrap();
+        assert_eq!(pasted.lens_blur.bokeh, Bokeh::Circle);
+        let group = presets::extract_groups(&source, &[presets::SettingsGroup::LensBlur]);
+        assert_eq!(presets::apply_partial(&target, &group, 1.0).lens_blur.bokeh, Bokeh::Circle);
     }
 
     #[test]
