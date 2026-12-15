@@ -1,6 +1,7 @@
 use super::colour::{PROXY, file_local_look};
+use super::hue_sat::fit_chroma_interior;
 use super::mono::{fit_tone_only_with, monochrome};
-use super::pairs::{Attempt, TONE_FITS, fit_attempt, fit_partial, search_ordered};
+use super::pairs::{Attempt, TONE_FITS, collect_pairs, fit_attempt, fit_partial, search_ordered};
 use super::proxy::{CLIP_TOLERANCE, Cr3Framing, LensGeometry, MIN_PREVIEW_FRACTION, extend_tone, proxies, structure_agrees};
 use super::tone::{HighlightCheck, highlights};
 use super::{CameraLook, CameraTone, CameraTransform, HsvTable, Mat3, RawImage, Rgb32f, ToneMap, luminance_2020};
@@ -51,6 +52,18 @@ pub(crate) fn fit_preview_at(
     let Some(look) = with_profile_colour(fitted, colour, pooled, tone_only) else { return (None, black_and_white) };
     // the camera's own curve past what this photo's JPEG showed
     let look = with_pooled_tone(look, profile_matrix, pooled);
+    // CP2: a second-generation look's chroma curve learns only from colours the camera JPEG didn't clip
+    let look = match profile_matrix {
+        Some(matrix) if gen2 && look.matrix == matrix => {
+            let unclipped = without_clipped(&sensor, &clipped);
+            let bright = collect_pairs(unclipped.as_ref().unwrap_or(&sensor), &reference, 0.005, None, false).map_or_else(Vec::new, |(_, b)| b);
+            match fit_chroma_interior(&bright, &look) {
+                Some(tone) => CameraLook { tone, ..look },
+                None => look,
+            }
+        }
+        _ => look,
+    };
     let look = if dro { with_dro_off_tone(look) } else { look };
     if lightcraft_pipeline::profiling() {
         eprintln!(

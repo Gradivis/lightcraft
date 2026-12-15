@@ -101,7 +101,7 @@ use tone::{HighlightCheck, ToneFit, fit_tone, fit_tone_conditional, highlights};
 /// 28: a fitted matrix whose rows aren't led by their own channel is refused (#3973).
 /// 29: resolved lens geometry can align CR3 camera-JPEG colour and tone samples against the existing framing fallback.
 /// 30: CP2 (LightTable fork, temporary): a photo on process V1004 or later takes its model's second-generation camera
-/// profile when there is one; a proxy is built at its photo's process.
+/// profile when there is one, and its chroma curve no longer lowers bright colour; a proxy is built at its photo's process.
 pub const LOOK_VERSION: u32 = 30;
 
 #[derive(Clone, Debug)]

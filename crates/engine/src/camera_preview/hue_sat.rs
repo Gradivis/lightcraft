@@ -359,3 +359,59 @@ pub(super) fn fit_chroma(pairs: &[([f64; 3], [f64; 3])], look: &CameraLook) -> O
     (after.is_finite() && after < before).then_some(fitted)
 }
 
+/// CP2: display luminance over which the second-generation chroma curve is held at identity or above.
+const CHROMA_CAP_RAMP: (f64, f64) = (0.4, 0.6);
+
+/// CP2 (LightTable fork, temporary): `look`'s chroma curve refitted ([`fit_chroma`]) on the `pairs` whose camera JPEG
+/// pixel lies inside sRGB, then held at identity or above over the bright end ([`CHROMA_CAP_RAMP`]): where the JPEG
+/// clipped or bleached a colour it taught the curve to take colour out that the scene had, which the first generation
+/// imitates. Without enough such pairs the curve is the identity.
+pub(super) fn fit_chroma_interior(pairs: &[([f64; 3], [f64; 3])], look: &CameraLook) -> Option<CameraTone> {
+    let inside = interior(pairs);
+    let plain = CameraLook { tone: look.tone.with_chroma([1.0; lightcraft_pipeline::tone::CHROMA_N])?, ..look.clone() };
+    let fitted = fit_chroma(&inside, &plain).unwrap_or(plain.tone);
+    let mut curve = *fitted.chroma();
+    for (j, node) in curve.iter_mut().enumerate() {
+        let at = j as f64 / (lightcraft_pipeline::tone::CHROMA_N - 1) as f64;
+        let hold = smoothstep(CHROMA_CAP_RAMP.0, CHROMA_CAP_RAMP.1, at) as f32;
+        *node += (node.max(1.0) - *node) * hold;
+    }
+    fitted.with_chroma(curve)
+}
+
+#[cfg(test)]
+mod cp2_tests {
+    use super::*;
+
+    /// CP2: a camera JPEG that bleaches saturated reds and clips them onto the sRGB edge teaches the first-generation chroma curve to take
+    /// colour out of them; the second generation learns only from the colours inside sRGB, so it leaves them alone.
+    #[test]
+    fn interior_chroma_curve_ignores_what_the_jpeg_clipped() {
+        let tone = lightcraft_pipeline::tone::default_raw_camera_tone().unwrap();
+        let look = CameraLook { matrix: Mat3::IDENTITY, tone, hue_sat: None, base_anchor: None };
+        let map = ToneMap::camera(&look.tone, 0.0, 0.0, 0.0);
+        let srgb = lightcraft_color::SRGB.from_xyz().mul(&lightcraft_color::REC2020.to_xyz());
+        let back = srgb.inverse().unwrap();
+        let pairs: Vec<_> = (0..6000)
+            .map(|i| {
+                let f = |k: usize| ((i * k) % 409) as f64 / 409.0;
+                // narrow-band reds past sRGB among ordinary colours
+                let scene = if i % 2 == 0 {
+                    [0.05 + 0.4 * f(3), 0.004 * f(5), 0.006 * f(11)]
+                } else {
+                    [0.03 + 0.2 * f(7), 0.03 + 0.2 * f(13), 0.03 + 0.2 * f(17)]
+                };
+                // the camera bleaches the reds past sRGB (they stay past it) and clips them onto its edge
+                let shown = displayed(scene, &map);
+                let o = luma(shown);
+                let shown = if i % 2 == 0 { shown.map(|v| o + (v - o) * 0.7) } else { shown };
+                let jpeg = back.apply(srgb.apply(shown).map(|v| v.clamp(0.0, 1.0)));
+                (scene, jpeg)
+            })
+            .collect();
+        let first = fit_chroma(&pairs, &look).expect("the clipped reds teach a curve");
+        assert!(first.chroma().iter().any(|k| *k < 0.9), "{:?}", first.chroma());
+        let second = fit_chroma_interior(&pairs, &look).unwrap();
+        assert!(second.chroma().iter().all(|k| *k > 0.97), "{:?}", second.chroma());
+    }
+}
