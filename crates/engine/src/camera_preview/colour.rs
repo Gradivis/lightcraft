@@ -1,4 +1,4 @@
-use super::look_fit::{fit_dng_tone, fit_preview, look_proxies};
+use super::look_fit::{fit_dng_tone, fit_preview_at, look_proxies};
 use super::mono::{fit_dark_tone, monochrome_look};
 use super::proxy::LensGeometry;
 use super::{CameraLook, CameraTone, CameraTransform, ColorData, D50, D65, Mat3, ProfileLook, REC2020, RawFormat, RawImage, ToneCurve, Xy, bradford};
@@ -35,12 +35,12 @@ pub(crate) fn file_local_look(format: RawFormat) -> bool {
 }
 
 /// The colour a raw starts from, first available first: the file's own colour matrices (DNG); a look fitted to the
-/// file's JPEG ([`fit_preview`]: with the camera profile for its model when there is one, else with colour fitted to
+/// file's JPEG ([`fit_preview_at`]: with the camera profile for its model when there is one, else with colour fitted to
 /// this photo alone); the model's colour matrices from measured spectral sensitivities (`lightcraft_raw::spectral`);
 /// the neutral fallback. The spectral matrices only stand in for the neutral fallback, so a photo whose JPEG fit is
 /// accepted renders as without them; when used they are written into `raw.color`. A photo whose JPEG is black and
 /// white (a monochrome picture style) has no colour to fit, but still gives its tone curve: with the camera profile's
-/// colour in [`fit_preview`], else on top of the spectral matrices or the fallback ([`monochrome_look`]). Returns the
+/// colour in [`fit_preview_at`], else on top of the spectral matrices or the fallback ([`monochrome_look`]). Returns the
 /// as-shot white, the camera transform at it and the fitted look.
 /// `lens` is the file's own lens-correction warp ([`lens_geometry`], read before the caller removes it from
 /// `OpcodeList3`): the camera applied it to its JPEG, so the sensor proxy is warped the same way before pairing.
@@ -52,9 +52,21 @@ pub(crate) fn starting_colour(
     lens: Option<&LensGeometry>,
     embedded: Option<&lightcraft_develop::EmbeddedLens>,
 ) -> (Xy, CameraTransform, Option<CameraLook>) {
+    starting_colour_at(raw, bytes, lens, embedded, false)
+}
+
+/// [`starting_colour`] for a photo whose process takes the second-generation camera look (`gen2`, CP2, LightTable
+/// fork, temporary; [`fit_preview_at`]).
+pub(crate) fn starting_colour_at(
+    raw: &mut RawImage,
+    bytes: &[u8],
+    lens: Option<&LensGeometry>,
+    embedded: Option<&lightcraft_develop::EmbeddedLens>,
+    gen2: bool,
+) -> (Xy, CameraTransform, Option<CameraLook>) {
     let (xy, t, look) = starting_colour_with(
         raw,
-        |raw, t| fit_preview(raw, bytes, t, lens, embedded),
+        |raw, t| fit_preview_at(raw, bytes, t, lens, embedded, gen2),
         |raw, t| monochrome_look(raw, bytes, t, lens, embedded),
         |raw, t| {
             if !file_local_look(raw.format) {

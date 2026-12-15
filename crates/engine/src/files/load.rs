@@ -15,7 +15,7 @@ pub fn load_bytes(bytes: &[u8], max_edge: usize) -> Result<(Rgb32f, SourceInfo),
 
 /// [`load_bytes`] developing a raw file with an imported camera profile (`dcp`) in place of its own colour model.
 pub fn load_bytes_with(bytes: &[u8], max_edge: usize, dcp: Option<&DcpProfile>) -> Result<(Rgb32f, SourceInfo), String> {
-    load_bytes_decoded(bytes, max_edge, RawDecode { dcp, outliers: false })
+    load_bytes_decoded(bytes, max_edge, RawDecode { dcp, ..RawDecode::default() })
 }
 
 /// [`load_bytes`] decoding a raw file as `with` says.
@@ -132,7 +132,7 @@ fn load_bytes_now(
                 let own = raw.color.clone();
                 // the same proxy as the starting colour's fit below: the DNG's lens opcodes back in, no embedded lens
                 let tone = with_dng_lens_ops(&mut raw, dng_lens_ops.as_ref(), lens.as_ref(), list3, |raw, embedded| {
-                    crate::camera_preview::starting_colour(raw, &bytes, lens_geometry.as_ref(), embedded)
+                    crate::camera_preview::starting_colour_at(raw, &bytes, lens_geometry.as_ref(), embedded, with.look_gen2)
                 })
                 .2
                 .map(|look| look.tone);
@@ -161,7 +161,7 @@ fn load_bytes_now(
         let ((xy, t, camera_look), mattes) = rayon::join(
             || {
                 with_dng_lens_ops(&mut raw, dng_lens_ops.as_ref(), lens.as_ref(), list3, |raw, embedded| {
-                    crate::camera_preview::starting_colour(raw, &bytes, lens_geometry.as_ref(), embedded)
+                    crate::camera_preview::starting_colour_at(raw, &bytes, lens_geometry.as_ref(), embedded, with.look_gen2)
                 })
             },
             || dng_mattes(&bytes, &info),

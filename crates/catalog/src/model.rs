@@ -603,7 +603,7 @@ impl Photo {
         let relative = self.relative_wb();
         let wb = if relative { Some((6500.0, 0.0)) } else { self.as_shot_wb };
         let mut d = match wb {
-            Some((t, tint)) => DevelopSettings::for_raw(t, tint),
+            Some((t, tint)) => DevelopSettings::for_raw_at(t, tint, self.develop.process),
             None => DevelopSettings::default(),
         };
         if self.develops_raw() && !relative {

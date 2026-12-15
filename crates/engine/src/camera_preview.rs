@@ -26,10 +26,12 @@ mod proxy;
 mod tone;
 
 #[cfg(test)]
+pub(crate) use colour::starting_colour;
+#[cfg(test)]
 pub(crate) use colour::{PROFILE_PROXY, dng_colour, dng_tone_eligible};
 #[cfg(test)]
 use colour::{PROXY, starting_colour_with};
-pub(crate) use colour::{correspondence_correction, file_local_look, starting_colour, starting_colour_tags, with_starting_colour};
+pub(crate) use colour::{correspondence_correction, file_local_look, starting_colour_at, starting_colour_tags, with_starting_colour};
 pub(crate) use hue_sat::{HueSat, fit_hue_sat_interior};
 #[cfg(test)]
 use hue_sat::{MIN_LUMINANCE_KEPT, NO_LUMINANCE_KEPT, fit_hue_sat, hue_saturation, restore_weight};
@@ -98,7 +100,9 @@ use tone::{HighlightCheck, ToneFit, fit_tone, fit_tone_conditional, highlights};
 /// 27: geometry-gated external lens and camera framing for JPEG calibration correspondences.
 /// 28: a fitted matrix whose rows aren't led by their own channel is refused (#3973).
 /// 29: resolved lens geometry can align CR3 camera-JPEG colour and tone samples against the existing framing fallback.
-pub const LOOK_VERSION: u32 = 29;
+/// 30: CP2 (LightTable fork, temporary): a photo on process V1004 or later takes its model's second-generation camera
+/// profile when there is one; a proxy is built at its photo's process.
+pub const LOOK_VERSION: u32 = 30;
 
 #[derive(Clone, Debug)]
 pub(crate) struct CameraLook {

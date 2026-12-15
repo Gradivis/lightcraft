@@ -50,7 +50,7 @@ const AT: [(usize, usize); 12] =
 /// Shadows, Whites, Blacks and Clarity) × two processes.
 fn legacy_samples() -> Vec<[u16; 3]> {
     let infos = [SourceInfo::default(), SourceInfo { raw: true, as_shot_temp: 5200.0, as_shot_tint: 4.0, ..Default::default() }, camera_look()];
-    let mut edited = DevelopSettings::for_raw(5200.0, 4.0);
+    let mut edited = DevelopSettings::for_raw_at(5200.0, 4.0, lightcraft_develop::Process::V1001.version());
     for (id, v) in [
         ("light.exposure", 0.4),
         ("light.contrast", 30.0),
@@ -66,7 +66,7 @@ fn legacy_samples() -> Vec<[u16; 3]> {
     let src = scene();
     let mut out = Vec::new();
     for info in &infos {
-        for s in [DevelopSettings::for_raw(5200.0, 4.0), edited.clone()] {
+        for s in [DevelopSettings::for_raw_at(5200.0, 4.0, lightcraft_develop::Process::V1001.version()), edited.clone()] {
             for process in [ProcessVersion(1), ProcessVersion(2)] {
                 let s = DevelopSettings { process, ..s.clone() };
                 let deep = render(&src, info, &s, &req).deep.unwrap();

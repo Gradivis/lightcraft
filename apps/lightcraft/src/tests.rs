@@ -953,6 +953,7 @@ fn quit_warns_when_an_ordinary_render_outlasts_the_deadline() {
             denoise: None,
             camera_profile: None,
             outliers: false,
+            look_gen2: false,
             reduced: None,
         };
         app.renderer.request(Slot::Main, job, 1);

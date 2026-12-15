@@ -7,12 +7,26 @@ use super::{CameraLook, CameraTone, CameraTransform, HsvTable, Mat3, RawImage, R
 
 /// The look fitted to the file's camera JPEG, and whether that JPEG is black and white ([`monochrome`]).
 /// `embedded`: the file's embedded lens correction, whose vignetting the render applies ([`look_proxies`]).
+#[cfg(test)]
 pub(crate) fn fit_preview(
     raw: &RawImage,
     bytes: &[u8],
     transform: &CameraTransform,
     lens: Option<&LensGeometry>,
     embedded: Option<&lightcraft_develop::EmbeddedLens>,
+) -> (Option<CameraLook>, bool) {
+    fit_preview_at(raw, bytes, transform, lens, embedded, false)
+}
+
+/// [`fit_preview`] for a photo whose process takes the second-generation camera look (`gen2`, CP2, LightTable fork,
+/// temporary): with its model's second-generation camera profile when there is one.
+pub(crate) fn fit_preview_at(
+    raw: &RawImage,
+    bytes: &[u8],
+    transform: &CameraTransform,
+    lens: Option<&LensGeometry>,
+    embedded: Option<&lightcraft_develop::EmbeddedLens>,
+    gen2: bool,
 ) -> (Option<CameraLook>, bool) {
     if !transform.matrix_is_fallback || !file_local_look(raw.format) {
         return (None, false);
@@ -21,7 +35,7 @@ pub(crate) fn fit_preview(
     let black_and_white = monochrome(&reference);
     // A camera profile pooled from many photos knows colours this photo shows too little of;
     // try its colour first and fit tone/chroma per photo (picture styles vary).
-    let profile = raw.metadata.model.as_deref().and_then(crate::camera_profiles::get);
+    let profile = raw.metadata.model.as_deref().and_then(|model| crate::camera_profiles::get_for(model, gen2));
     let colour = profile.as_ref().and_then(|p| Some((p.matrix().mul(&transform.matrix.inverse()?), p.hue_sat.clone())));
     // Sony's Dynamic Range Optimizer (on by default) brightens the camera JPEG's darker regions,
     // not the raw: keep the colour fitted to the JPEG, take the tone curve without DRO.

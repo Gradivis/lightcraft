@@ -158,6 +158,7 @@ impl GrainModel {
             | Process::V17
             | Process::V1001
             | Process::V1003
+            | Process::V1004
                 if draft =>
             {
                 crate::crystal::CrystalGrain::draft(g, px_per_long).map(GrainModel::Crystal)
@@ -171,7 +172,8 @@ impl GrainModel {
             | Process::V16
             | Process::V17
             | Process::V1001
-            | Process::V1003 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
+            | Process::V1003
+            | Process::V1004 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
         }
     }
 }
@@ -552,7 +554,8 @@ pub fn base_tone(s: &DevelopSettings, info: &SourceInfo, peak: f32) -> ToneMap {
         | Process::V16
         | Process::V17
         | Process::V1001
-        | Process::V1003 => match info.camera_tone.as_ref().filter(|_| info.raw) {
+        | Process::V1003
+        | Process::V1004 => match info.camera_tone.as_ref().filter(|_| info.raw) {
             // BASE1 (temporary, see upstream #3992/#1371 area; drop when fixed upstream): the fixed Adobe-like curve
             // in place of the one fitted to the camera JPEG; not ProRAW (its tone follows Lightroom's own chain)
             Some(curve) if s.profile.standard_base && info.proraw.is_none() => {
