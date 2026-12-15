@@ -1397,6 +1397,7 @@ fn quit_warns_when_an_ordinary_render_outlasts_the_deadline() {
             camera_profile: None,
             outliers: false,
             lens: None,
+            look_gen2: false,
             reduced: None,
         };
         app.renderer.request(Slot::Main, job, 1);

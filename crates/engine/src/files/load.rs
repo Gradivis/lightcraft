@@ -170,7 +170,7 @@ fn load_bytes_now(
         let ((xy, t, camera_look), mattes) = rayon::join(
             || {
                 with_dng_lens_ops(&mut raw, dng_lens_ops.as_ref(), fitted.as_ref(), list3, |raw, embedded| {
-                    crate::camera_preview::starting_colour(raw, &bytes, lens_geometry.as_ref(), embedded)
+                    crate::camera_preview::starting_colour_gen2(raw, &bytes, lens_geometry.as_ref(), embedded, with.look_gen2)
                 })
             },
             || dng_mattes(&bytes, &info),

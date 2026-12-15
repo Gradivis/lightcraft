@@ -110,6 +110,9 @@ pub struct RawDecode<'a> {
     /// render applies: the camera look is fitted with it, as with a profile the decode looks up itself, unless the file
     /// has its own correction (what its camera JPEG shows).
     pub lens: Option<&'a lightcraft_develop::EmbeddedLens>,
+    /// CP2 (LightTable fork, temporary): the camera look from the model's second-generation profile
+    /// ([`DevelopSettings::camera_look_gen2`]).
+    pub look_gen2: bool,
 }
 
 /// Decodes a file into a linear Rec.2020 image no larger than `max_edge` (set by the app), as the third argument says.
@@ -181,6 +184,8 @@ pub struct DecodedSource {
     /// The profile chosen by hand the raw was decoded with ([`RawDecode::lens`]): its camera look was fitted with it, so
     /// a cached source decoded with another one (or none) doesn't stand in for it.
     pub lens: Option<lightcraft_develop::EmbeddedLens>,
+    /// Decoded with the second-generation camera look (CP2, [`DevelopSettings::camera_look_gen2`]).
+    pub look_gen2: bool,
     /// These pixels came from the photo's smart preview (an offline original), not from its file.
     /// A refresh must never rebuild a proxy from itself: that would stamp its older look as current.
     pub from_proxy: bool,
@@ -199,6 +204,7 @@ impl DecodedSource {
             camera_profile: None,
             outliers: false,
             lens: None,
+            look_gen2: false,
             from_proxy: false,
             reduced: false,
         }
@@ -216,6 +222,11 @@ impl DecodedSource {
     /// facts say `raw` for a raw photo, so it is told apart by `from_proxy`.
     pub fn fits_outliers(&self, outliers: bool) -> bool {
         self.outliers == outliers || self.from_proxy || !self.info.as_ref().is_some_and(|i| i.raw)
+    }
+
+    /// [`Self::fits_outliers`] for the camera look's generation (CP2): a raw decode must match it.
+    pub fn fits_look(&self, look_gen2: bool) -> bool {
+        self.look_gen2 == look_gen2 || self.from_proxy || !self.info.as_ref().is_some_and(|i| i.raw)
     }
 
     /// The picture to develop for a Denoise `amount` (0 to 1, see [`DevelopSettings::denoise_amount`]): the plain one,
@@ -326,6 +337,8 @@ pub enum SourceRef {
         outliers: bool,
         /// The profile chosen by hand for the photo ([`RawDecode::lens`]).
         lens: Option<Box<lightcraft_develop::EmbeddedLens>>,
+        /// Develop a raw with the second-generation camera look (CP2, [`DevelopSettings::camera_look_gen2`]).
+        look_gen2: bool,
         /// A thumbnail's loader, used instead of `loader` (see [`ReducedLoader`]); `None` for every other job.
         reduced: Option<ReducedLoader>,
     },
@@ -353,8 +366,13 @@ impl SourceRef {
                 return Ok(DecodedSource { image: Arc::new(image), denoised: None, ..(**from).clone() });
             }
             SourceRef::Demo { scene, max_edge } => crate::demo::scene_pixels(scene, *max_edge)?,
-            SourceRef::File { path, max_edge, loader, fallback, denoise, camera_profile, outliers, lens, reduced } => {
-                let with = RawDecode { dcp: camera_profile.as_ref().map(|(_, p)| p.as_ref()), outliers: *outliers, lens: lens.as_deref() };
+            SourceRef::File { path, max_edge, loader, fallback, denoise, camera_profile, outliers, lens, look_gen2, reduced } => {
+                let with = RawDecode {
+                    dcp: camera_profile.as_ref().map(|(_, p)| p.as_ref()),
+                    outliers: *outliers,
+                    lens: lens.as_deref(),
+                    look_gen2: *look_gen2,
+                };
                 let made_lens = lens.as_deref().copied();
                 let made_with = camera_profile.as_ref().map(|(id, _)| id.clone());
                 let plain = || match (reduced, loader) {
@@ -363,12 +381,14 @@ impl SourceRef {
                         camera_profile: made_with.clone(),
                         outliers: *outliers,
                         lens: made_lens,
+                        look_gen2: *look_gen2,
                         ..DecodedSource::new(Arc::new(image), Some(info))
                     }),
                     (None, Some(l)) => l(path, *max_edge, with).map(|(image, info)| DecodedSource {
                         camera_profile: made_with.clone(),
                         outliers: *outliers,
                         lens: made_lens,
+                        look_gen2: *look_gen2,
                         ..DecodedSource::new(Arc::new(image), Some(info))
                     }),
                     (None, None) => Err(format!("no decoder available for {path}")),
@@ -396,6 +416,7 @@ impl SourceRef {
                                     camera_profile: made_with.clone(),
                                     outliers: *outliers,
                                     lens: made_lens,
+                                    look_gen2: *look_gen2,
                                     from_proxy: false,
                                     reduced: false,
                                 })

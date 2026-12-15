@@ -22,13 +22,32 @@ impl DevelopSettings {
     /// Settings for a freshly imported raw file (Lightroom applies capture sharpening and colour
     /// noise reduction by default to raw files).
     pub fn for_raw(as_shot_temp: f64, as_shot_tint: f64) -> DevelopSettings {
-        let mut s = DevelopSettings::default();
+        DevelopSettings::for_raw_at(as_shot_temp, as_shot_tint, ProcessVersion::LATEST)
+    }
+
+    /// [`Self::for_raw`] for a raw rendered with `process`. CP2 (LightTable fork, temporary): from V1004 a raw starts
+    /// on the Adobe-like base with luminance noise reduction 20 (fitted to Camera Raw's default render) and sharpening
+    /// 35 (V1001's sharpening is stronger, and 45 added hue jitter on smooth coloured light); older processes keep the
+    /// defaults they were imported with.
+    pub fn for_raw_at(as_shot_temp: f64, as_shot_tint: f64, process: ProcessVersion) -> DevelopSettings {
+        let mut s = DevelopSettings { process, ..DevelopSettings::default() };
         s.wb.temp = as_shot_temp;
         s.wb.tint = as_shot_tint;
         s.detail.sharpen_amount = 40.0;
         s.detail.nr_color = 25.0;
         s.detail.nr_outliers = true;
+        if process.process() >= Process::V1004 {
+            s.profile.standard_base = true;
+            s.detail.sharpen_amount = 35.0;
+            s.detail.nr_luminance = 20.0;
+        }
         s
+    }
+
+    /// CP2 (LightTable fork, temporary): whether a raw is decoded with its camera model's second-generation look
+    /// (process V1004 on).
+    pub fn camera_look_gen2(&self) -> bool {
+        self.process.process() >= Process::V1004
     }
 
     pub fn to_json(&self) -> Value {
@@ -357,6 +376,25 @@ mod tests {
         raw.set_section_enabled("detail", true);
         raw.reset_section(Section::Detail);
         assert!(!raw.detail.nr_outliers && !raw.removes_hot_pixels());
+    }
+
+    /// CP2: a raw on process V1004 or later starts on the Adobe-like base with its own sharpening and some luminance noise
+    /// reduction, and is decoded with the second-generation camera look; a raw on an older process keeps the defaults
+    /// and look it was imported with.
+    #[test]
+    fn cp2_raw_defaults_follow_the_process() {
+        let new = DevelopSettings::for_raw(5500.0, 10.0);
+        assert!(new.camera_look_gen2() && new.profile.standard_base);
+        for p in Process::ALL.into_iter().filter(|p| *p < Process::V1004) {
+            let old = DevelopSettings::for_raw_at(5500.0, 10.0, p.version());
+            assert!(!old.camera_look_gen2() && !old.profile.standard_base, "{p:?}");
+            assert!(old.detail.nr_luminance < new.detail.nr_luminance && old.detail.sharpen_amount != new.detail.sharpen_amount, "{p:?}");
+            let mut same = new.clone();
+            same.process = p.version();
+            same.profile.standard_base = false;
+            (same.detail.nr_luminance, same.detail.sharpen_amount) = (old.detail.nr_luminance, old.detail.sharpen_amount);
+            assert_eq!(old, same, "{p:?}: nothing else differs");
+        }
     }
 
     #[test]

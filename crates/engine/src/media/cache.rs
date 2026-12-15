@@ -345,13 +345,17 @@ impl MediaCache {
     fn source_ref_plain(&mut self, p: &Photo, level: SourceLevel, cached: bool, wanted: Option<(String, Arc<DcpProfile>)>) -> SourceRef {
         let outliers = p.develop.removes_hot_pixels();
         let lens = chosen_lens(p);
+        let look_gen2 = p.develop.camera_look_gen2();
         // (a source developed with another camera profile, or none, doesn't stand in; a smart preview
         // has no camera profile, so a cached proxy source only stands in while the original is offline —
         // both profiles being none is not a match)
         if cached
-            && let Some(a) = self
-                .get_source(p.id, level)
-                .filter(|a| a.fits_outliers(outliers) && a.fits_lens(lens.as_deref()) && self.cached_source_stands_in(a, p, wanted.as_ref()))
+            && let Some(a) = self.get_source(p.id, level).filter(|a| {
+                a.fits_outliers(outliers)
+                    && a.fits_lens(lens.as_deref())
+                    && a.fits_look(look_gen2)
+                    && self.cached_source_stands_in(a, p, wanted.as_ref())
+            })
         {
             return SourceRef::Loaded(Box::new(a));
         }
@@ -361,8 +365,12 @@ impl MediaCache {
             && level == SourceLevel::Thumb
             && self.denoise.spec(p.id).is_none()
             && let Some(big) = [SourceLevel::Preview, SourceLevel::Full].into_iter().find_map(|level| {
-                self.get_source(p.id, level)
-                    .filter(|b| b.fits_outliers(outliers) && b.fits_lens(lens.as_deref()) && self.cached_source_stands_in(b, p, wanted.as_ref()))
+                self.get_source(p.id, level).filter(|b| {
+                    b.fits_outliers(outliers)
+                        && b.fits_lens(lens.as_deref())
+                        && b.fits_look(look_gen2)
+                        && self.cached_source_stands_in(b, p, wanted.as_ref())
+                })
             })
         {
             return SourceRef::Fit { from: Box::new(big), max_edge: level.max_edge() };
@@ -386,19 +394,21 @@ impl MediaCache {
                 return SourceRef::Smart { path: sp };
             }
             let mut r = self.origin_ref(&p.source, max_edge);
-            if let SourceRef::File { fallback, camera_profile, outliers: o, lens: l, .. } = &mut r {
+            if let SourceRef::File { fallback, camera_profile, outliers: o, lens: l, look_gen2: g, .. } = &mut r {
                 *fallback = Some(sp);
                 *camera_profile = wanted;
                 *o = outliers;
                 *l = lens;
+                *g = look_gen2;
             }
             return r;
         }
         let mut r = self.origin_ref(&p.source, max_edge);
-        if let SourceRef::File { camera_profile, outliers: o, lens: l, .. } = &mut r {
+        if let SourceRef::File { camera_profile, outliers: o, lens: l, look_gen2: g, .. } = &mut r {
             *camera_profile = wanted;
             *o = outliers;
             *l = lens;
+            *g = look_gen2;
         }
         r
     }
@@ -433,9 +443,10 @@ impl MediaCache {
     /// Pixels setting and its profile chosen by hand (the opening smart-preview refresh must not drop either).
     pub fn origin_ref_of(&mut self, p: &Photo, max_edge: usize) -> SourceRef {
         let mut r = self.origin_ref(&p.source, max_edge);
-        if let SourceRef::File { outliers: o, lens, .. } = &mut r {
+        if let SourceRef::File { outliers: o, lens, look_gen2: g, .. } = &mut r {
             *o = p.develop.removes_hot_pixels();
             *lens = chosen_lens(p);
+            *g = p.develop.camera_look_gen2();
         }
         r
     }
@@ -459,6 +470,7 @@ impl MediaCache {
                         camera_profile: None,
                         outliers: false,
                         lens: None,
+                        look_gen2: false,
                         reduced: None,
                     },
                 }
@@ -472,6 +484,7 @@ impl MediaCache {
                 camera_profile: None,
                 outliers: false,
                 lens: None,
+                look_gen2: false,
                 reduced: None,
             },
         }

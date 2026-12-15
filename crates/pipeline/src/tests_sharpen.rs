@@ -313,3 +313,19 @@ fn det1_at_amount_zero_renders_as_v17() {
     };
     assert_eq!(render_at(&src, &edited(Process::V17), 256).data, render_at(&src, &edited(Process::V1001), 256).data);
 }
+
+/// CP2 (process V1004, LightTable fork) changes how a raw is decoded and what a new raw starts with, nothing in the
+/// pipeline: the same settings render as on V1003, base on or off.
+#[test]
+fn cp2_renders_as_v1003_in_the_pipeline() {
+    use lightcraft_develop::Process;
+    let src = scene(256);
+    for base in [false, true] {
+        let at = |p: Process| {
+            let mut s = DevelopSettings { process: p.version(), ..DevelopSettings::for_raw(5200.0, 4.0) };
+            s.profile.standard_base = base;
+            s
+        };
+        assert_eq!(render_at(&src, &at(Process::V1003), 256).data, render_at(&src, &at(Process::V1004), 256).data, "base {base}");
+    }
+}

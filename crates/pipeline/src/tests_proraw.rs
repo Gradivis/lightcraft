@@ -27,7 +27,7 @@ fn scene() -> Rgb32f {
 }
 
 fn edited(process: Process) -> DevelopSettings {
-    let mut s = DevelopSettings::for_raw(5200.0, 4.0);
+    let mut s = DevelopSettings::for_raw_at(5200.0, 4.0, process.version());
     for (id, v) in [
         ("light.exposure", 0.4),
         ("light.contrast", 30.0),
@@ -56,7 +56,7 @@ fn proraw_renders_as_before_until_v17() {
     let info = proraw_info();
     let before = SourceInfo { proraw: None, ..info.clone() };
     for p in Process::ALL.into_iter().filter(|p| *p < Process::V17) {
-        for s in [DevelopSettings { process: p.version(), ..DevelopSettings::for_raw(5200.0, 4.0) }, edited(p)] {
+        for s in [DevelopSettings::for_raw_at(5200.0, 4.0, p.version()), edited(p)] {
             assert!(deep(&info, &s) == deep(&before, &s), "{p:?} renders ProRAW as before");
         }
     }

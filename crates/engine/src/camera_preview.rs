@@ -26,11 +26,13 @@ mod proxy;
 mod tone;
 
 #[cfg(test)]
+pub(crate) use colour::starting_colour;
+#[cfg(test)]
 pub(crate) use colour::{PROFILE_PROXY, dng_colour, dng_tone_eligible};
 #[cfg(test)]
 use colour::{PROXY, starting_colour_at, starting_colour_with};
 pub(crate) use colour::{
-    correspondence_correction, file_local_look, starting_colour, starting_colour_at_file_gain, starting_colour_tags, with_starting_colour,
+    correspondence_correction, file_local_look, starting_colour_at_file_gain, starting_colour_gen2, starting_colour_tags, with_starting_colour,
 };
 pub(crate) use hue_sat::{HueSat, fit_hue_sat_interior};
 #[cfg(test)]
@@ -106,7 +108,9 @@ use tone::{HighlightCheck, ToneFit, fit_tone, fit_tone_conditional, highlights};
 /// 32: a look fitted to the camera JPEG is fitted and rendered at unit gain, without the file's baseline exposure on
 /// it (a Fujifilm RAF's `RawExposureBias`, +0.72 EV on an X-T50), so the fit keeps the brightest unclipped pixels.
 /// 33: a fitted matrix that tints grey by more than MAX_NEUTRAL_TINT is refitted with the smallest neutral anchor that brings grey back (#5230).
-pub const LOOK_VERSION: u32 = 33;
+/// 34: CP2 (LightTable fork, temporary): a photo on process V1004 or later takes its model's second-generation camera
+/// profile when there is one; a proxy is built at its photo's process.
+pub const LOOK_VERSION: u32 = 34;
 
 #[derive(Clone, Debug)]
 pub(crate) struct CameraLook {

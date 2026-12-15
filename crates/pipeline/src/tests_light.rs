@@ -82,20 +82,20 @@ fn render_hash(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, req: &Rende
 /// The settings the V1 / V2 golden renders cover: plain, a typical edit, and Contrast, Whites and
 /// Blacks at both ends on their own.
 fn golden_settings() -> Vec<DevelopSettings> {
-    let mut out = vec![DevelopSettings::for_raw(5200.0, 4.0)];
-    let mut edited = DevelopSettings::for_raw(5200.0, 4.0);
+    let mut out = vec![DevelopSettings::for_raw_at(5200.0, 4.0, lightcraft_develop::Process::V1001.version())];
+    let mut edited = DevelopSettings::for_raw_at(5200.0, 4.0, lightcraft_develop::Process::V1001.version());
     for (id, v) in [("light.exposure", 0.4), ("light.contrast", 30.0), ("light.highlights", -60.0), ("light.whites", 15.0), ("light.blacks", -20.0)] {
         controls::set(&mut edited, id, v);
     }
     out.push(edited);
     for id in ["light.contrast", "light.whites", "light.blacks"] {
         for v in [-100.0, 100.0] {
-            let mut s = DevelopSettings::for_raw(5200.0, 4.0);
+            let mut s = DevelopSettings::for_raw_at(5200.0, 4.0, lightcraft_develop::Process::V1001.version());
             controls::set(&mut s, id, v);
             out.push(s);
         }
     }
-    let mut hdr = DevelopSettings::for_raw(5200.0, 4.0);
+    let mut hdr = DevelopSettings::for_raw_at(5200.0, 4.0, lightcraft_develop::Process::V1001.version());
     hdr.hdr.enabled = true;
     hdr.hdr.max_ev = 2.0;
     for (id, v) in [("light.contrast", 25.0), ("light.whites", 40.0), ("light.blacks", -30.0)] {

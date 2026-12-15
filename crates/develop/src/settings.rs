@@ -144,12 +144,17 @@ pub enum Process {
     /// moves them as Camera Raw does. LightTable's fork (TONE2, temporary). `ProcessVersion(1002)` is reserved for a
     /// planned noise-reduction process that was never built: it names none, and a saved 1002 renders as V1001.
     V1003,
+    /// V1003, with the camera look a raw is decoded with taken from its model's second-generation camera profile when
+    /// there is one (CP2: the matrix from the camera's measured spectral sensitivities, the table relaxed at the sRGB
+    /// edge), and new raws' defaults on the Adobe-like base with luminance noise reduction 20 and sharpening 35
+    /// (`DevelopSettings::for_raw_at`). LightTable's fork (CP2, temporary).
+    V1004,
 }
 
 impl Process {
     /// Every process, oldest first (`ProcessVersion(9)` names none and renders as V8; 11 and 12 name none and
     /// render as V10; 20 to 1000 name none and render as V19; 1002 is reserved, names none and renders as V1001).
-    pub const ALL: [Process; 18] = [
+    pub const ALL: [Process; 19] = [
         Process::V1,
         Process::V2,
         Process::V3,
@@ -168,8 +173,9 @@ impl Process {
         Process::V19,
         Process::V1001,
         Process::V1003,
+        Process::V1004,
     ];
-    pub const LATEST: Process = Process::V1003;
+    pub const LATEST: Process = Process::V1004;
 
     pub const fn version(self) -> ProcessVersion {
         match self {
@@ -191,6 +197,7 @@ impl Process {
             Process::V19 => ProcessVersion(19),
             Process::V1001 => ProcessVersion(1001),
             Process::V1003 => ProcessVersion(1003),
+            Process::V1004 => ProcessVersion(1004),
         }
     }
 }

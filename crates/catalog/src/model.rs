@@ -619,10 +619,10 @@ impl Photo {
         let relative = self.relative_wb();
         let wb = if relative { Some((6500.0, 0.0)) } else { self.as_shot_wb };
         let mut d = match wb {
-            Some((t, tint)) => DevelopSettings::for_raw(t, tint),
+            Some((t, tint)) => DevelopSettings::for_raw_at(t, tint, self.develop.process),
             // (a raw edited in Kelvin whose as-shot white hasn't been read from its file yet, e.g. one imported before
             // its camera was known: still a raw's sharpening, colour noise reduction and Remove Hot Pixels)
-            None if self.develops_raw() => DevelopSettings::for_raw(6500.0, 0.0),
+            None if self.develops_raw() => DevelopSettings::for_raw_at(6500.0, 0.0, self.develop.process),
             None => DevelopSettings::default(),
         };
         if self.develops_raw() && !relative {

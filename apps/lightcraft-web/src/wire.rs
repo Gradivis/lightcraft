@@ -216,9 +216,10 @@ impl WorkerCore {
                     (Source::File { .. }, Some(bytes)) => {
                         let outliers = job.settings.removes_hot_pixels();
                         let lens = job.chosen_lens();
-                        let with = lightcraft_engine::media::RawDecode { dcp: None, outliers, lens: lens.as_ref() };
+                        let look_gen2 = job.settings.camera_look_gen2();
+                        let with = lightcraft_engine::media::RawDecode { dcp: None, outliers, lens: lens.as_ref(), look_gen2 };
                         let (image, info) = lightcraft_engine::files::load_bytes_decoded(bytes, job.max_edge, with)?;
-                        DecodedSource { outliers, lens, ..DecodedSource::new(Arc::new(image), Some(info)) }
+                        DecodedSource { outliers, lens, look_gen2, ..DecodedSource::new(Arc::new(image), Some(info)) }
                     }
                     (Source::File { path }, None) => return Err(format!("{path}: original not found in browser storage")),
                     (origin @ Source::Demo { .. }, _) => self.media.origin_ref(origin, job.max_edge).load_source()?,
