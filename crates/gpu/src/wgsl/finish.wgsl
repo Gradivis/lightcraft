@@ -877,6 +877,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (pu(F_TONE1_HL) != 0u) {
             wh = max(wh, sstep(0.35, 0.9, srgb_exact(min(tone_apply(GREY * exp2(base)), 1.0))));
         }
+        // TONE2 (temporary, LightTable fork process V1003): `finish::tone2_relative_weight`
+        if (pu(F_TONE2) != 0u) {
+            wh = max(wh, sstep(pf(F_TONE2_LO), pf(F_TONE2_HI), base));
+        }
         delta += ss * 1.7 * ws * sqrt(ws) + hh * 1.7 * wh;
     }
     if (lt[6] != 0.0) {

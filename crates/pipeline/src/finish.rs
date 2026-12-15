@@ -159,6 +159,7 @@ impl GrainModel {
             | Process::V18
             | Process::V19
             | Process::V1001
+            | Process::V1003
                 if draft =>
             {
                 crate::crystal::CrystalGrain::draft(g, px_per_long).map(GrainModel::Crystal)
@@ -173,7 +174,8 @@ impl GrainModel {
             | Process::V17
             | Process::V18
             | Process::V19
-            | Process::V1001 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
+            | Process::V1001
+            | Process::V1003 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
         }
     }
 }
@@ -310,6 +312,10 @@ pub struct FinishParams {
     /// TONE1 (temporary, upstream #1371, drop when fixed upstream): Highlights also weighted by how bright the base
     /// renders ([`tone1_display_weight`]); process V5 on, not on Apple ProRAW.
     pub tone1_hl: bool,
+    /// TONE2 (temporary LightTable fork process V1003): the base luminances (log2 over grey, after exposure) over which
+    /// Highlights' weight relative to the frame's own key ([`TONE2_KEY_PERCENTILE`]) rises from 0 to 1 ([`tone2_relative_weight`]); `None`
+    /// before V1003 and on Apple ProRAW.
+    pub tone2: Option<(f32, f32)>,
     /// GAM1 (temporary, see upstream #3992 area; drop when fixed upstream): bright saturated colours past the display
     /// peak or outside the output gamut keep their chroma and give up luminance instead ([`gam1_highlight`],
     /// [`gam1_gamut`]); process V5 on, not on Apple ProRAW.
@@ -361,6 +367,8 @@ pub struct FinishParamsInput<'a> {
     pub image_size: (usize, usize),
     pub px_per_long: f64,
     pub air_pre: f32,
+    /// TONE2: the whole frame's Highlights key before exposure ([`crate::Plan::tone2_key`]).
+    pub tone2_key: Option<f32>,
     pub space: OutputSpace,
     /// A draft render (a drag, [`crate::Quality::Draft`]): see [`GrainModel::new`].
     pub draft: bool,
@@ -369,7 +377,7 @@ pub struct FinishParamsInput<'a> {
 impl FinishParams {
     /// Parameters for a `w × h` render into `space`; `ev`/`air_pre` as in [`crate::Prepared`].
     pub fn new(input: FinishParamsInput<'_>) -> FinishParams {
-        let FinishParamsInput { settings: s, frame, info, image_size: (w, h), px_per_long, air_pre, space, draft } = input;
+        let FinishParamsInput { settings: s, frame, info, image_size: (w, h), px_per_long, air_pre, tone2_key, space, draft } = input;
         let effects = s.section_enabled("effects");
         let (clar, tex, dehaze) = if effects {
             ((s.effects.clarity / 100.0) as f32, texture_slider(s.effects.texture, s.process.process()), (s.effects.dehaze / 100.0) as f32)
@@ -413,6 +421,9 @@ impl FinishParams {
             proof: None,
             hl: if proraw.is_some() { 0.0 } else { (s.light.highlights / 100.0) as f32 },
             tone1_hl: proraw.is_none() && s.process.process() >= Process::V5,
+            tone2: tone2_key
+                .filter(|_| proraw.is_none() && s.process.process() >= Process::V1003)
+                .map(|key| (key + ev + TONE2_WINDOW.0, key + ev + TONE2_WINDOW.1)),
             gam1: proraw.is_none() && s.process.process() >= Process::V5,
             hl1: info.raw && proraw.is_none() && s.process.process() >= Process::V5,
             sh: if proraw.is_some() { 0.0 } else { tone_slider(s.light.shadows, SHADOWS_EASE, s.process.process()) },
@@ -562,7 +573,7 @@ pub fn base_tone(s: &DevelopSettings, info: &SourceInfo, peak: f32) -> ToneMap {
             None => ToneMap::display_hdr(l.contrast, l.whites, l.blacks, peak),
         },
         // V17, with Whites moved out of the tone map: the curve stage applies Whites (`crate::curve_stage`)
-        Process::V18 | Process::V19 | Process::V1001 => match info.camera_tone.as_ref().filter(|_| info.raw) {
+        Process::V18 | Process::V19 | Process::V1001 | Process::V1003 => match info.camera_tone.as_ref().filter(|_| info.raw) {
             // BASE1 (temporary, see upstream #3992/#1371 area; drop when fixed upstream): as on V5 to V17, with Whites
             // left to the curve stage
             Some(curve) if s.profile.standard_base && info.proraw.is_none() => {
@@ -600,6 +611,7 @@ pub(crate) fn finish(p: &Prepared, s: &DevelopSettings, frame: &Frame, info: &So
         image_size: (w, h),
         px_per_long: p.px_per_long,
         air_pre: p.air,
+        tone2_key: p.tone2_key,
         space,
         draft,
     });
@@ -634,6 +646,7 @@ pub(crate) fn finish_deep(p: &Prepared, s: &DevelopSettings, frame: &Frame, info
         image_size: (w, h),
         px_per_long: p.px_per_long,
         air_pre: p.air,
+        tone2_key: p.tone2_key,
         space,
         draft,
     });
@@ -1166,7 +1179,7 @@ fn local_tone_delta(p: &Prepared, fp: &FinishParams, index: usize, base: f32, l1
     let (highlights, shadows) = (fp.hl + l_hl, fp.sh + l_sh);
     if highlights != 0.0 || shadows != 0.0 {
         let shadow_weight = 1.0 - smooth(-4.8, 0.3, base);
-        let highlight_weight = smooth(-1.0, 2.8, base).max(tone1_display_weight(fp, base));
+        let highlight_weight = smooth(-1.0, 2.8, base).max(tone1_display_weight(fp, base)).max(tone2_relative_weight(fp, base));
         delta += shadows * 1.7 * shadow_weight * shadow_weight.sqrt() + highlights * 1.7 * highlight_weight;
     }
     if l_wh != 0.0 {
@@ -1228,6 +1241,24 @@ fn tone1_display_weight(fp: &FinishParams, base: f32) -> f32 {
     }
     smooth(0.35, 0.9, linear_to_srgb(fp.tone.apply(crate::tone::GREY * base.exp2()).min(1.0)))
 }
+
+/// TONE2 (temporary LightTable fork process V1003): Highlights also weighted relative to the photo's own tones
+/// ([`FinishParams::tone2`]), from its upper quartile up, so a frame whose brightest tones render in the midtones (neon portraits, highlights at
+/// L* 45 to 60) has them moved as Camera Raw's adaptive Highlights does; 0 before V1003.
+#[inline]
+pub fn tone2_relative_weight(fp: &FinishParams, base: f32) -> f32 {
+    fp.tone2.map_or(0.0, |(lo, hi)| smooth(lo, hi, base))
+}
+
+/// TONE2: where Highlights' frame-relative weight rises from 0 to 1, in stops over the frame's key
+/// ([`TONE2_KEY_PERCENTILE`]). Fitted to Camera Raw (lens on) on the Martha set at Highlights -59: the neon portraits'
+/// brightest band (Camera Raw's L* p90 to p98) from +3 to +8 L* over Camera Raw to -3 to +4, the low-key frames' from
+/// +4 to +5 to +0.5 to +1.5, bright frames unchanged.
+pub const TONE2_WINDOW: (f32, f32) = (0.0, 2.5);
+/// TONE2: the percentile of the whole frame's (lightly blurred) log luminance its Highlights are keyed to. The upper
+/// quartile, not a white point: on neon frames the top percentile is the tubes themselves, 4 to 6 stops over the lit
+/// skin Highlights should reach.
+pub const TONE2_KEY_PERCENTILE: f32 = 0.75;
 
 /// For the gamut warnings: `r` needed desaturating by `t` to fit, and isn't simply a neutral
 /// beyond white or below black (that's clipping, which the clipping warnings show).
@@ -1416,6 +1447,7 @@ mod tests {
                 image_size: (64, 8),
                 px_per_long: 64.0,
                 air_pre: 0.0,
+                tone2_key: None,
                 space: OutputSpace::Srgb,
                 draft: false,
             });

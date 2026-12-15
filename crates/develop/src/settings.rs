@@ -139,12 +139,17 @@ pub enum Process {
     /// upstream's processes, and placed after V19, so every upstream `>= V18` / `>= V19` gate is on for it and a future
     /// upstream V20 can never be read as this one.
     V1001,
+    /// V1001, with Highlights also weighted relative to the photo's own tones (from its whole frame's upper quartile
+    /// up, `lightcraft_pipeline::finish::tone2_relative_weight`), so a frame whose highlights sit in the midtones still
+    /// moves them as Camera Raw does. LightTable's fork (TONE2, temporary). V1002 is the fork's NR1 (another branch):
+    /// this one merges after it.
+    V1003,
 }
 
 impl Process {
     /// Every process, oldest first (`ProcessVersion(9)` names none and renders as V8; 11 and 12 name none and
-    /// render as V10; 20 to 1000 name none and render as V19).
-    pub const ALL: [Process; 17] = [
+    /// render as V10; 20 to 1000 name none and render as V19; 1002 names none here and renders as V1001).
+    pub const ALL: [Process; 18] = [
         Process::V1,
         Process::V2,
         Process::V3,
@@ -162,8 +167,9 @@ impl Process {
         Process::V18,
         Process::V19,
         Process::V1001,
+        Process::V1003,
     ];
-    pub const LATEST: Process = Process::V1001;
+    pub const LATEST: Process = Process::V1003;
 
     pub const fn version(self) -> ProcessVersion {
         match self {
@@ -184,6 +190,7 @@ impl Process {
             Process::V18 => ProcessVersion(18),
             Process::V19 => ProcessVersion(19),
             Process::V1001 => ProcessVersion(1001),
+            Process::V1003 => ProcessVersion(1003),
         }
     }
 }
