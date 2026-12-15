@@ -109,7 +109,7 @@ use tone::{HighlightCheck, ToneFit, fit_tone, fit_tone_conditional, highlights};
 /// it (a Fujifilm RAF's `RawExposureBias`, +0.72 EV on an X-T50), so the fit keeps the brightest unclipped pixels.
 /// 33: a fitted matrix that tints grey by more than MAX_NEUTRAL_TINT is refitted with the smallest neutral anchor that brings grey back (#5230).
 /// 34: CP2 (LightTable fork, temporary): a photo on process V1004 or later takes its model's second-generation camera
-/// profile when there is one; a proxy is built at its photo's process.
+/// profile when there is one, and its chroma curve no longer lowers bright colour; a proxy is built at its photo's process.
 pub const LOOK_VERSION: u32 = 34;
 
 #[derive(Clone, Debug)]
