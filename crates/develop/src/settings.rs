@@ -141,14 +141,14 @@ pub enum Process {
     V1001,
     /// V1001, with Highlights also weighted relative to the photo's own tones (from its whole frame's upper quartile
     /// up, `lightcraft_pipeline::finish::tone2_relative_weight`), so a frame whose highlights sit in the midtones still
-    /// moves them as Camera Raw does. LightTable's fork (TONE2, temporary). V1002 is the fork's NR1 (another branch):
-    /// this one merges after it.
+    /// moves them as Camera Raw does. LightTable's fork (TONE2, temporary). `ProcessVersion(1002)` is reserved for a
+    /// planned noise-reduction process that was never built: it names none, and a saved 1002 renders as V1001.
     V1003,
 }
 
 impl Process {
     /// Every process, oldest first (`ProcessVersion(9)` names none and renders as V8; 11 and 12 name none and
-    /// render as V10; 20 to 1000 name none and render as V19; 1002 names none here and renders as V1001).
+    /// render as V10; 20 to 1000 name none and render as V19; 1002 is reserved, names none and renders as V1001).
     pub const ALL: [Process; 18] = [
         Process::V1,
         Process::V2,

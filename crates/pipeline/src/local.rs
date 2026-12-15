@@ -417,7 +417,7 @@ pub(crate) fn frame_context(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings
 /// TONE2 (temporary LightTable fork process V1003): the whole output frame's Highlights key, the
 /// [`crate::finish::TONE2_KEY_PERCENTILE`] of its log luminance (log2 over grey, before exposure) blurred at 1 % of
 /// the long edge, on a small render of it (`proxy_w` × `proxy_h`) as the whole render's source
-/// has it (camera local tone mapping, white balance).
+/// has it (camera local tone mapping, white balance), no lower than [`crate::finish::TONE2_KEY_FLOOR`].
 pub(crate) fn frame_key(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, frame: &Frame, proxy_w: usize, proxy_h: usize) -> f32 {
     let mut img = Rgb32f::clone(&frame_proxy(src, frame, proxy_w, proxy_h));
     crate::local_tone::apply_in(&mut img, info, s, frame);
@@ -428,7 +428,7 @@ pub(crate) fn frame_key(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, fr
         return 0.0;
     }
     let k = ((l.len() - 1) as f32 * crate::finish::TONE2_KEY_PERCENTILE).round() as usize;
-    *l.select_nth_unstable_by(k, f32::total_cmp).1
+    l.select_nth_unstable_by(k, f32::total_cmp).1.max(crate::finish::TONE2_KEY_FLOOR)
 }
 
 /// [`frame_context`] at the pixels of a `w` × `h` window at `view` of the whole output (bilinear,

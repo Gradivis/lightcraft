@@ -1259,6 +1259,12 @@ pub const TONE2_WINDOW: (f32, f32) = (0.0, 2.5);
 /// quartile, not a white point: on neon frames the top percentile is the tubes themselves, 4 to 6 stops over the lit
 /// skin Highlights should reach.
 pub const TONE2_KEY_PERCENTILE: f32 = 0.75;
+/// TONE2: the lowest key (log2 over grey) a frame is given. On a frame that is three quarters or more near-black (a
+/// subject on a black backdrop) the upper quartile is the backdrop, and the window would sit below the whole subject,
+/// so Highlights would act as Exposure down into the shadows. Just below the Martha set's lowest keys (its low-key frames
+/// at -5.6 and -5.5), so their fit is unchanged: a floor of -3 kept more of a subject's midtones out, but turned those
+/// frames' bright band from +0.4 to +1.1 L* over Camera Raw back to +4 to +5.
+pub const TONE2_KEY_FLOOR: f32 = -6.0;
 
 /// For the gamut warnings: `r` needed desaturating by `t` to fit, and isn't simply a neutral
 /// beyond white or below black (that's clipping, which the clipping warnings show).

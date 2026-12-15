@@ -610,8 +610,8 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         && !lr_tone
         && (s.light.highlights != 0.0 || s.masks.iter().any(|m| m.adjust.highlights != 0.0)))
     .then(|| {
-        let k = (KEY_PROXY_EDGE as f64 / full_w.max(full_h) as f64).min(1.0);
-        let (pw, ph) = (((full_w as f64 * k).round() as usize).max(1), ((full_h as f64 * k).round() as usize).max(1));
+        // at one size whatever the request's, so a thumbnail and the loupe get the same key
+        let (pw, ph) = frame.fit(KEY_PROXY_EDGE, KEY_PROXY_EDGE);
         local::frame_key(src, info, s, &frame, pw, ph)
     });
     let (frame, w, h) = match req.window {

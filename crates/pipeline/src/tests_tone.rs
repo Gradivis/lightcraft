@@ -504,8 +504,9 @@ fn tone2_key(src: &Rgb32f, s: &DevelopSettings, req: &RenderRequest) -> Option<f
 fn tone2_key_is_relative_to_the_frame() {
     let req = RenderRequest::fit(W, H);
     let s = with_on(Process::V1003, "light.highlights", -60.0);
-    let scaled = |k: f32| Rgb32f::from_fn(W, H, |x, y| mid_key().get(x, y).map(|v| v * k));
-    let base = tone2_key(&mid_key(), &s, &req).expect("V1003 with Highlights reads the key");
+    let src = mid_key();
+    let scaled = |k: f32| Rgb32f::from_fn(W, H, |x, y| src.get(x, y).map(|v| v * k));
+    let base = tone2_key(&src, &s, &req).expect("V1003 with Highlights reads the key");
     assert!((base - (0.03f32 / crate::tone::GREY).log2()).abs() < 0.05, "key {base}");
     for (k, stops) in [(2.0f32, 1.0f32), (0.25, -2.0)] {
         let moved = tone2_key(&scaled(k), &s, &req).expect("key");
@@ -576,6 +577,32 @@ fn tone2_highlights_move_mid_key_bright_and_low_key_frames() {
     let (l0, ld) =
         (mean(&low, &raw, &on(Process::V1003), lit.0, lit.1), mean(&low, &raw, &with_on(Process::V1003, "light.highlights", -100.0), lit.0, lit.1));
     assert!(ld < l0 - 12.0, "low key {ld} vs {l0}");
+}
+
+/// TONE2: on a frame that is four fifths black (a lit subject on a black backdrop) the upper quartile is the
+/// backdrop; the key's floor keeps Highlights −60 off the subject's tones below it, which move no more than on V1001.
+#[test]
+fn tone2_key_floor_keeps_a_black_backdrops_subject_shadows() {
+    let src = Rgb32f::from_fn(W, H, |x, _| match x {
+        x if x < 96 => [0.25; 3],
+        x if x < 264 => [0.002; 3],
+        _ => [0.0001; 3],
+    });
+    let s3 = with_on(Process::V1003, "light.highlights", -60.0);
+    assert_eq!(tone2_key(&src, &s3, &RenderRequest::fit(W, H)), Some(crate::finish::TONE2_KEY_FLOOR));
+    let mid = |s: &DevelopSettings| stats(&render(&src, &SourceInfo::default(), s, &RenderRequest::fit(W, H)).image, 150, 210).0;
+    let m0 = mid(&on(Process::V1003));
+    let old = (mid(&with_on(Process::V1001, "light.highlights", -60.0)) - m0).abs();
+    let new = (mid(&s3) - m0).abs();
+    assert!(new <= old + 1.0, "subject midtones moved {new} on V1003, {old} on V1001 (plain {m0})");
+}
+
+/// TONE2: the key is read at one size whatever the request's, so a thumbnail and the loupe agree.
+#[test]
+fn tone2_key_is_the_same_for_a_thumbnail() {
+    let s = with_on(Process::V1003, "light.highlights", -60.0);
+    let (big, thumb) = (tone2_key(&mid_key(), &s, &RenderRequest::fit(W, H)), tone2_key(&mid_key(), &s, &RenderRequest::fit(120, 60)));
+    assert_eq!(big, thumb);
 }
 
 /// TONE2: a window of the frame reads the whole frame's key, so it renders as the same pixels of the whole render.
