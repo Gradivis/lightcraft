@@ -77,6 +77,9 @@ enum Work {
         lossy_edge: Option<u32>,
         /// The original must not carry a location ([`removes_location`]).
         remove_location: bool,
+        /// CP2 (LightTable fork, temporary): a DNG takes the second-generation camera look the photo opens with
+        /// ([`lightcraft_develop::DevelopSettings::camera_look_gen2`]).
+        look_gen2: bool,
         label: String,
         size: (usize, usize),
     },
@@ -252,6 +255,7 @@ fn prepare_guarded(
                 u32::try_from(w.max(h)).unwrap_or(u32::MAX)
             }),
             remove_location: removes_location(p, &session.catalog, o),
+            look_gen2: p.develop.camera_look_gen2(),
             label: p.file_name.clone(),
             size: (p.width as usize, p.height as usize),
         };
@@ -321,7 +325,7 @@ impl PreparedExport {
                 };
                 Ok(Exported { file_name, bytes, width: r.image.width, height: r.image.height, sidecars: Vec::new(), gpu_fallback })
             }
-            Work::File { path, read, packet, dng, quality, lossy_edge, label, size, remove_location } => {
+            Work::File { path, read, packet, dng, quality, lossy_edge, label, size, remove_location, look_gen2 } => {
                 let bytes = match &read {
                     Some(r) => r(&path)?,
                     None => std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?,
@@ -364,7 +368,7 @@ impl PreparedExport {
                     return Err(format!("{label}: DNG export needs a raw photo"));
                 }
                 let mut raw = lightcraft_raw::decode(&bytes).map_err(|e| format!("{label}: {e}"))?;
-                crate::camera_preview::with_starting_colour(&mut raw, &bytes);
+                crate::camera_preview::with_starting_colour_for(&mut raw, &bytes, look_gen2);
                 drop(bytes);
                 let compression = match dng {
                     DngCompression::Lossless => lightcraft_raw::DngCompression::Lj92 { tile: 256 },

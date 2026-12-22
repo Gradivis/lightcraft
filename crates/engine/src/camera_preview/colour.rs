@@ -194,11 +194,23 @@ pub(crate) fn correspondence_correction(raw: &RawImage, bytes: &[u8]) -> Option<
 /// Merge, issue #965): without them a merge of CR2s, whose colour comes from a look fitted to their JPEG, rendered
 /// green and dark. `None` when the file has colour matrices of its own (a DNG keeps them).
 pub(crate) fn starting_colour_tags(raw: &mut RawImage, bytes: &[u8]) -> Option<ColorData> {
+    starting_colour_tags_for(raw, bytes, false)
+}
+
+/// [`starting_colour_tags`] for a photo whose process takes the second-generation camera look (`gen2`, CP2, LightTable
+/// fork, temporary): the tags carry that look when the model has a second-generation profile, so the DNG develops as
+/// the raw does on that process. A model without one gets exactly the tags [`starting_colour_tags`] gives.
+pub(crate) fn starting_colour_tags_for(raw: &mut RawImage, bytes: &[u8], gen2: bool) -> Option<ColorData> {
     if lightcraft_raw::color::has_matrix(&raw.color) {
         return None;
     }
     let correction = correspondence_correction(raw, bytes);
-    starting_colour_tags_with_correction(raw, bytes, correction.as_ref())
+    starting_colour_tags_at(raw, bytes, correction.as_ref(), gen2)
+}
+
+/// CP2: whether camera `raw`'s model has a second-generation profile ([`crate::camera_profiles::get_for`]).
+fn has_second_generation(raw: &RawImage) -> bool {
+    raw.metadata.model.as_deref().and_then(|model| crate::camera_profiles::get_for(model, true)).is_some_and(|p| p.generation == 2)
 }
 
 /// Fit DNG colour in the stored sample space. Only a vignette owned by the file's
@@ -208,6 +220,12 @@ pub(super) fn starting_colour_tags_with_correction(
     bytes: &[u8],
     correction: Option<&lightcraft_develop::EmbeddedLens>,
 ) -> Option<ColorData> {
+    starting_colour_tags_at(raw, bytes, correction, false)
+}
+
+/// [`starting_colour_tags_with_correction`] with the second-generation look when `gen2` and the model has one.
+fn starting_colour_tags_at(raw: &mut RawImage, bytes: &[u8], correction: Option<&lightcraft_develop::EmbeddedLens>, gen2: bool) -> Option<ColorData> {
+    let gen2 = gen2 && has_second_generation(raw);
     let correction = correction.map(|correction| lightcraft_develop::EmbeddedLens {
         vignette: crate::files::embedded_lens(&raw.info()).and_then(|lens| lens.vignette),
         ..*correction
@@ -220,7 +238,7 @@ pub(super) fn starting_colour_tags_with_correction(
     let lens = super::lens_geometry(&raw.opcodes.list3);
     let list3 = std::mem::take(&mut raw.opcodes.list3);
     raw.opcodes.list3 = list3.iter().filter(|op| !op.is_lens_correction()).cloned().collect();
-    let (_, t, look) = starting_colour(raw, bytes, lens.as_ref(), correction.as_ref());
+    let (_, t, look) = starting_colour_for(raw, bytes, lens.as_ref(), correction.as_ref(), false, gen2);
     raw.opcodes.list3 = list3;
     dng_colour(&raw.color, &white, &t, look.as_ref())
 }
@@ -230,10 +248,17 @@ pub(super) fn starting_colour_tags_with_correction(
 /// converters refused it). The lens corrections stay in the DNG; only the fit sees the raw without them, as when
 /// the photo opens.
 pub(crate) fn with_starting_colour(raw: &mut RawImage, bytes: &[u8]) {
+    with_starting_colour_for(raw, bytes, false);
+}
+
+/// [`with_starting_colour`] for a photo whose process takes the second-generation camera look (`gen2`, CP2, LightTable
+/// fork, temporary; [`starting_colour_tags_for`]): Export as DNG of a photo on V1004 or later carries the look it opens
+/// with, which LightTable's Neural Denoise DNG (`lt.cameraColourDng`) relies on.
+pub(crate) fn with_starting_colour_for(raw: &mut RawImage, bytes: &[u8], gen2: bool) {
     if lightcraft_raw::color::has_matrix(&raw.color) {
         return;
     }
-    let tags = starting_colour_tags(raw, bytes);
+    let tags = starting_colour_tags_for(raw, bytes, gen2);
     if let Some(tags) = tags {
         raw.color = tags;
     }
