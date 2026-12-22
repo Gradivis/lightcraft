@@ -292,14 +292,25 @@ pub(crate) fn with_base_anchor(packet: &str, anchor: [f32; 2]) -> String {
     format!("{}{attributes}{}", &packet[..at], &packet[at..])
 }
 
-/// The base anchor a DNG carries in its XMP ([`with_base_anchor`]): `None` when it has none or it isn't two positive
-/// finite numbers.
+/// The base anchor a DNG carries in its XMP ([`with_base_anchor`]), as an attribute or as an element (exiftool, which
+/// LightTable's Neural Denoise runs over its DNG, rewrites it as one): `None` when it has none or it isn't two
+/// positive finite numbers.
 pub(crate) fn dng_base_anchor(bytes: &[u8]) -> Option<[f32; 2]> {
-    let xmp = lightcraft_meta::embedded(bytes).xmp?;
-    let start = xmp.find("LightTable:BaseAnchor=")? + "LightTable:BaseAnchor=".len();
-    let quote = xmp[start..].chars().next().filter(|c| *c == '"' || *c == '\'')?;
-    let value = &xmp[start + 1..];
-    let value = &value[..value.find(quote)?];
+    base_anchor_in(&lightcraft_meta::embedded(bytes).xmp?)
+}
+
+/// [`dng_base_anchor`] in the text of an XMP packet.
+fn base_anchor_in(xmp: &str) -> Option<[f32; 2]> {
+    const NAME: &str = "LightTable:BaseAnchor";
+    let rest = &xmp[xmp.find(NAME)? + NAME.len()..];
+    let value = if let Some(rest) = rest.strip_prefix('=') {
+        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let rest = &rest[1..];
+        &rest[..rest.find(quote)?]
+    } else {
+        let rest = rest.strip_prefix('>')?;
+        &rest[..rest.find('<')?]
+    };
     let mut parts = value.split_whitespace().map(str::parse::<f32>);
     let (Some(Ok(x)), Some(Ok(y)), None) = (parts.next(), parts.next(), parts.next()) else { return None };
     (x.is_finite() && y.is_finite() && x > 0.0 && y > 0.0).then_some([x, y])
@@ -383,7 +394,26 @@ fn dng_tone_curve(tone: &CameraTone) -> Option<ToneCurve> {
 
 #[cfg(test)]
 mod base_anchor_tests {
-    use super::with_base_anchor;
+    use super::{base_anchor_in, with_base_anchor};
+
+    /// V1005: the anchor reads back as written, and as exiftool rewrites it (an element); anything else is none.
+    #[test]
+    fn the_anchor_reads_back_as_an_attribute_or_an_element() {
+        let written = with_base_anchor(r#"<rdf:Description rdf:about=""/>"#, [0.37029034, 0.7020674]);
+        assert_eq!(base_anchor_in(&written), Some([0.37029034, 0.7020674]));
+        let element = "<rdf:Description rdf:about=''>\n  <LightTable:BaseAnchor>0.37029034 0.7020674</LightTable:BaseAnchor>";
+        assert_eq!(base_anchor_in(element), Some([0.37029034, 0.7020674]));
+        assert_eq!(base_anchor_in("LightTable:BaseAnchor='0.5 0.6'"), Some([0.5, 0.6]));
+        for bad in [
+            "",
+            "LightTable:BaseAnchor=\"0.5\"",
+            "LightTable:BaseAnchor=\"0.5 nan\"",
+            "LightTable:BaseAnchor=\"-1 0.5\"",
+            "LightTable:BaseAnchor=\"1 2 3\"",
+        ] {
+            assert_eq!(base_anchor_in(bad), None, "{bad}");
+        }
+    }
 
     /// V1005: the anchor goes on the packet's first `rdf:Description`, once; a packet without one is left alone.
     #[test]
