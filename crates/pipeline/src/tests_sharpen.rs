@@ -329,3 +329,32 @@ fn cp2_renders_as_v1003_in_the_pipeline() {
         assert_eq!(render_at(&src, &at(Process::V1003), 256).data, render_at(&src, &at(Process::V1004), 256).data, "base {base}");
     }
 }
+
+/// V1005 (LightTable fork, temporary): a DNG's carried base anchor (`SourceInfo::dng_base_anchor`) moves the Adobe-like
+/// base only from V1005 on; a V1004 render ignores it, and a source without one renders on V1005 as on V1004.
+#[test]
+fn v1005_anchors_a_dng_on_its_carried_point_and_otherwise_renders_as_v1004() {
+    use lightcraft_develop::Process;
+    let src = scene(256);
+    let tone = crate::tone::CameraTone::new(std::array::from_fn(|i| {
+        let t = i as f32 / 31.0;
+        [0.002 * 185f32.powf(t), 0.002 + 0.70 * t.powf(1.6)]
+    }))
+    .expect("a curve");
+    let at = |p: Process| {
+        let mut s = DevelopSettings { process: p.version(), ..DevelopSettings::for_raw(5200.0, 4.0) };
+        s.profile.standard_base = true;
+        s
+    };
+    let render_with = |s: &DevelopSettings, anchor: Option<[f32; 2]>| {
+        let info = SourceInfo { raw: true, camera_tone: Some(tone), dng_base_anchor: anchor, ..Default::default() };
+        render(&src, &info, s, &RenderRequest::fit(256, 256)).image.data
+    };
+    let anchor = Some([0.2, 0.6]);
+    assert_eq!(render_with(&at(Process::V1004), anchor), render_with(&at(Process::V1004), None), "V1004 ignores it");
+    assert_eq!(render_with(&at(Process::V1005), None), render_with(&at(Process::V1004), None), "none: as V1004");
+    assert_ne!(render_with(&at(Process::V1005), anchor), render_with(&at(Process::V1005), None), "V1005 anchors on it");
+    let raw_anchor = SourceInfo { raw: true, camera_tone: Some(tone), base_anchor: anchor, ..Default::default() };
+    let with_raw = |s: &DevelopSettings| render(&src, &raw_anchor, s, &RenderRequest::fit(256, 256)).image.data;
+    assert_eq!(render_with(&at(Process::V1005), anchor), with_raw(&at(Process::V1005)), "as a raw anchored there");
+}

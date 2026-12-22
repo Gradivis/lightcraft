@@ -132,6 +132,10 @@ pub struct SourceInfo {
     /// knot, set when the look takes the camera profile's colour and has a pooled curve (whether or not `extend_tone`
     /// changed the photo's curve); `None` (DCP-profile tone, Sony DRO-off): `camera_tone`'s own last knot.
     pub base_anchor: Option<[f32; 2]>,
+    /// V1005 (LightTable fork, temporary): the anchor a DNG LightTable made of a raw carries in its XMP
+    /// (`LightTable:BaseAnchor`, the raw's `base_anchor`), used in its place from process V1005 on; `None` for any
+    /// other source.
+    pub dng_base_anchor: Option<[f32; 2]>,
     /// Segmentation mattes stored in the file (DNG semantic masks): AI masks use them.
     pub mattes: Option<Arc<masks::Mattes>>,
     /// The raw's own local tone mapping (DNG `ProfileGainTableMap`), rendered only when the
@@ -159,6 +163,7 @@ impl Default for SourceInfo {
             camera_color: None,
             camera_tone: None,
             base_anchor: None,
+            dng_base_anchor: None,
             mattes: None,
             local_tone: None,
             proraw: None,

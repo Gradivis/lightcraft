@@ -204,6 +204,15 @@ pub(crate) fn starting_colour_tags_for(raw: &mut RawImage, bytes: &[u8], gen2: b
     if lightcraft_raw::color::has_matrix(&raw.color) {
         return None;
     }
+    starting_colour_tags_and_anchor(raw, bytes, gen2).0
+}
+
+/// [`starting_colour_tags_for`] and the point the Adobe-like base anchors on for the raw (its look's `base_anchor`),
+/// which the tags cannot carry (V1005, LightTable fork, temporary: [`with_base_anchor`]).
+fn starting_colour_tags_and_anchor(raw: &mut RawImage, bytes: &[u8], gen2: bool) -> (Option<ColorData>, Option<[f32; 2]>) {
+    if lightcraft_raw::color::has_matrix(&raw.color) {
+        return (None, None);
+    }
     let correction = correspondence_correction(raw, bytes);
     starting_colour_tags_at(raw, bytes, correction.as_ref(), gen2)
 }
@@ -220,11 +229,16 @@ pub(super) fn starting_colour_tags_with_correction(
     bytes: &[u8],
     correction: Option<&lightcraft_develop::EmbeddedLens>,
 ) -> Option<ColorData> {
-    starting_colour_tags_at(raw, bytes, correction, false)
+    starting_colour_tags_at(raw, bytes, correction, false).0
 }
 
 /// [`starting_colour_tags_with_correction`] with the second-generation look when `gen2` and the model has one.
-fn starting_colour_tags_at(raw: &mut RawImage, bytes: &[u8], correction: Option<&lightcraft_develop::EmbeddedLens>, gen2: bool) -> Option<ColorData> {
+fn starting_colour_tags_at(
+    raw: &mut RawImage,
+    bytes: &[u8],
+    correction: Option<&lightcraft_develop::EmbeddedLens>,
+    gen2: bool,
+) -> (Option<ColorData>, Option<[f32; 2]>) {
     let gen2 = gen2 && has_second_generation(raw);
     let correction = correction.map(|correction| lightcraft_develop::EmbeddedLens {
         vignette: crate::files::embedded_lens(&raw.info()).and_then(|lens| lens.vignette),
@@ -240,7 +254,7 @@ fn starting_colour_tags_at(raw: &mut RawImage, bytes: &[u8], correction: Option<
     raw.opcodes.list3 = list3.iter().filter(|op| !op.is_lens_correction()).cloned().collect();
     let (_, t, look) = starting_colour_for(raw, bytes, lens.as_ref(), correction.as_ref(), false, gen2);
     raw.opcodes.list3 = list3;
-    dng_colour(&raw.color, &white, &t, look.as_ref())
+    (dng_colour(&raw.color, &white, &t, look.as_ref()), look.and_then(|l| l.base_anchor))
 }
 
 /// Give a raw about to be written as a DNG of its own (Export as DNG, Convert / Copy as DNG) the colour it opens
@@ -252,16 +266,43 @@ pub(crate) fn with_starting_colour(raw: &mut RawImage, bytes: &[u8]) {
 }
 
 /// [`with_starting_colour`] for a photo whose process takes the second-generation camera look (`gen2`, CP2, LightTable
-/// fork, temporary; [`starting_colour_tags_for`]): Export as DNG of a photo on V1004 or later carries the look it opens
-/// with, which LightTable's Neural Denoise DNG (`lt.cameraColourDng`) relies on.
-pub(crate) fn with_starting_colour_for(raw: &mut RawImage, bytes: &[u8], gen2: bool) {
-    if lightcraft_raw::color::has_matrix(&raw.color) {
-        return;
+/// fork, temporary; [`starting_colour_tags_for`]): Export as DNG of a photo on V1005 or later carries the look it opens
+/// with, which LightTable's Neural Denoise DNG (`lt.cameraColourDng`) relies on. Answers the point the raw's
+/// Adobe-like base anchors on, when the tags were written and the look has one, for the DNG's XMP
+/// ([`with_base_anchor`]).
+pub(crate) fn with_starting_colour_for(raw: &mut RawImage, bytes: &[u8], gen2: bool) -> Option<[f32; 2]> {
+    let (tags, anchor) = starting_colour_tags_and_anchor(raw, bytes, gen2);
+    let tags = tags?;
+    raw.color = tags;
+    anchor
+}
+
+/// XMP namespace of LightTable's fork properties in a DNG it made (V1005, temporary).
+const LT_XMP_NS: &str = "http://ns.gradivis.com/lighttable/1.0/";
+
+/// `packet` (an XMP packet) with `LightTable:BaseAnchor="x y"` on its first `rdf:Description` (V1005, LightTable fork,
+/// temporary): the point the raw's Adobe-like base anchors on, which no DNG tag carries. `packet` unchanged when it
+/// has no `rdf:Description` or already names the property.
+pub(crate) fn with_base_anchor(packet: &str, anchor: [f32; 2]) -> String {
+    if packet.contains("LightTable:BaseAnchor") || !anchor.iter().all(|v| v.is_finite()) {
+        return packet.to_owned();
     }
-    let tags = starting_colour_tags_for(raw, bytes, gen2);
-    if let Some(tags) = tags {
-        raw.color = tags;
-    }
+    let Some(at) = packet.find("<rdf:Description").map(|i| i + "<rdf:Description".len()) else { return packet.to_owned() };
+    let attributes = format!(" xmlns:LightTable=\"{LT_XMP_NS}\" LightTable:BaseAnchor=\"{:e} {:e}\"", anchor[0], anchor[1]);
+    format!("{}{attributes}{}", &packet[..at], &packet[at..])
+}
+
+/// The base anchor a DNG carries in its XMP ([`with_base_anchor`]): `None` when it has none or it isn't two positive
+/// finite numbers.
+pub(crate) fn dng_base_anchor(bytes: &[u8]) -> Option<[f32; 2]> {
+    let xmp = lightcraft_meta::embedded(bytes).xmp?;
+    let start = xmp.find("LightTable:BaseAnchor=")? + "LightTable:BaseAnchor=".len();
+    let quote = xmp[start..].chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let value = &xmp[start + 1..];
+    let value = &value[..value.find(quote)?];
+    let mut parts = value.split_whitespace().map(str::parse::<f32>);
+    let (Some(Ok(x)), Some(Ok(y)), None) = (parts.next(), parts.next(), parts.next()) else { return None };
+    (x.is_finite() && y.is_finite() && x > 0.0 && y > 0.0).then_some([x, y])
 }
 
 /// DNG tags that render white-balanced camera RGB at its as-shot white as `t` with `look` on top does: one forward
@@ -338,4 +379,21 @@ fn dng_tone_curve(tone: &CameraTone) -> Option<ToneCurve> {
     });
     let flat: Vec<f64> = std::iter::once([0.0, 0.0]).chain(samples).flatten().map(f64::from).collect();
     ToneCurve::from_tag(&flat)
+}
+
+#[cfg(test)]
+mod base_anchor_tests {
+    use super::with_base_anchor;
+
+    /// V1005: the anchor goes on the packet's first `rdf:Description`, once; a packet without one is left alone.
+    #[test]
+    fn the_anchor_is_written_once_into_the_first_description() {
+        let packet = r#"<x:xmpmeta><rdf:RDF><rdf:Description rdf:about="" crs:Exposure2012="+0.10"/></rdf:RDF></x:xmpmeta>"#;
+        let with = with_base_anchor(packet, [0.25, 0.6]);
+        assert!(with.contains(r#"<rdf:Description xmlns:LightTable="http://ns.gradivis.com/lighttable/1.0/" LightTable:BaseAnchor="#), "{with}");
+        assert!(with.ends_with(r#" rdf:about="" crs:Exposure2012="+0.10"/></rdf:RDF></x:xmpmeta>"#), "{with}");
+        assert_eq!(with_base_anchor(&with, [0.5, 0.5]), with);
+        assert_eq!(with_base_anchor("<x:xmpmeta/>", [0.25, 0.6]), "<x:xmpmeta/>");
+        assert_eq!(with_base_anchor(packet, [f32::NAN, 0.6]), packet);
+    }
 }

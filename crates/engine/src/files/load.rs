@@ -175,6 +175,10 @@ fn load_bytes_now(
             },
             || dng_mattes(&bytes, &info),
         );
+        // V1005 (LightTable fork, temporary): the base anchor a DNG LightTable made of a raw carries; read for a DNG with
+        // no look of its own, used only from process V1005 on (`finish::base_tone`)
+        let dng_base_anchor =
+            (raw.format == lightcraft_raw::RawFormat::Dng && camera_look.is_none()).then(|| crate::camera_preview::dng_base_anchor(&bytes)).flatten();
         drop(bytes);
         // Previews and thumbnails bin the mosaic straight to (about) the size they need; only
         // larger levels (exports, 1:1) demosaic the whole sensor.
@@ -282,6 +286,7 @@ fn load_bytes_now(
                 camera_color,
                 camera_tone,
                 base_anchor,
+                dng_base_anchor,
                 mattes,
                 local_tone,
                 proraw,
