@@ -32,9 +32,10 @@ pub(crate) use colour::{PROFILE_PROXY, dng_colour, dng_tone_eligible};
 #[cfg(test)]
 use colour::{PROXY, starting_colour_at, starting_colour_with};
 pub(crate) use colour::{
-    correspondence_correction, dng_base_anchor, file_local_look, starting_colour_at_file_gain, starting_colour_gen2, starting_colour_tags,
-    with_base_anchor, with_starting_colour, with_starting_colour_for,
+    correspondence_correction, file_local_look, starting_colour_at_file_gain, starting_colour_gen2, starting_colour_tags, with_starting_colour,
+    with_starting_colour_for,
 };
+pub use colour::{dng_base_anchor, with_base_anchor};
 pub(crate) use hue_sat::{HueSat, fit_hue_sat_interior};
 #[cfg(test)]
 use hue_sat::{MIN_LUMINANCE_KEPT, NO_LUMINANCE_KEPT, fit_hue_sat, hue_saturation, restore_weight};

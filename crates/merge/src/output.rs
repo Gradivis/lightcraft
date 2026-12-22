@@ -73,6 +73,22 @@ pub fn write_linear_dng(
     samples: DngSamples,
     lens: &[Opcode],
 ) -> Result<Vec<u8>> {
+    write_linear_dng_with_xmp(img, color, orientation, metadata, baseline_exposure, samples, lens, |packet| packet)
+}
+
+/// [`write_linear_dng`], with `xmp` given the XMP packet the DNG would carry and answering the one it carries
+/// (LightTable fork, V1005, temporary: a stack carries its first source's base anchor).
+#[allow(clippy::too_many_arguments)]
+pub fn write_linear_dng_with_xmp(
+    img: &Rgb32f,
+    color: &FrameColor,
+    orientation: Orientation,
+    metadata: &Metadata,
+    baseline_exposure: f64,
+    samples: DngSamples,
+    lens: &[Opcode],
+    xmp: impl FnOnce(String) -> String,
+) -> Result<Vec<u8>> {
     let (w, h) = (img.width, img.height);
     if w == 0 || h == 0 {
         return Err(MergeError::Output("empty image".into()));
@@ -123,7 +139,10 @@ pub fn write_linear_dng(
         DngSamples::Half => DngCompression::Deflate { tile: 256, half: true },
         DngSamples::Float => DngCompression::Deflate { tile: 256, half: false },
     };
-    lightcraft_raw::write_dng(&raw, &DngWriteOptions { compression, ..Default::default() }).map_err(|e| MergeError::Output(e.to_string()))
+    // The packet `write_dng` makes when given none.
+    let packet = xmp(lightcraft_meta::write_xmp(&raw.metadata, None));
+    lightcraft_raw::write_dng(&raw, &DngWriteOptions { compression, xmp: Some(packet), ..Default::default() })
+        .map_err(|e| MergeError::Output(e.to_string()))
 }
 
 #[cfg(test)]
@@ -161,5 +180,26 @@ mod tests {
         let raw16 = lightcraft_raw::decode(&u16).unwrap();
         assert_eq!((raw16.width, raw16.height, raw16.cpp), (80, 60, 3));
         assert!(matches!(raw16.data, lightcraft_raw::RawData::U16(_)));
+    }
+
+    /// LightTable fork (V1005, temporary): the hook sees the packet the DNG would carry and its answer is what it
+    /// carries; handing the packet back writes the same bytes as [`write_linear_dng`].
+    #[test]
+    fn the_xmp_hook_edits_the_packet_the_dng_carries() {
+        let img = Rgb32f::from_fn(40, 30, |x, y| [x as f32 / 40.0, y as f32 / 30.0, 0.3]);
+        let color = FrameColor::Linear { to_xyz_d50: bradford(D65, D50).mul(&lightcraft_color::SRGB.to_xyz()) };
+        let meta = Metadata { make: Some("Canon".into()), ..Metadata::default() };
+        let plain = write_linear_dng(&img, &color, Orientation::Normal, &meta, 0.0, DngSamples::U16, &[]).unwrap();
+        let same = write_linear_dng_with_xmp(&img, &color, Orientation::Normal, &meta, 0.0, DngSamples::U16, &[], |p| p).unwrap();
+        assert_eq!(same, plain);
+        let mut seen = String::new();
+        let marked = write_linear_dng_with_xmp(&img, &color, Orientation::Normal, &meta, 0.0, DngSamples::U16, &[], |p| {
+            seen = p.clone();
+            p.replacen("<rdf:Description", "<rdf:Description xmlns:t=\"urn:t\" t:mark=\"yes\"", 1)
+        })
+        .unwrap();
+        assert!(seen.contains("<rdf:Description"), "{seen}");
+        let xmp = lightcraft_meta::embedded(&marked).xmp.expect("an XMP packet");
+        assert!(xmp.contains("t:mark=\"yes\""), "{xmp}");
     }
 }

@@ -100,6 +100,9 @@ pub mod walk;
 
 use std::sync::Arc;
 
+/// V1005 (LightTable fork, temporary): the base anchor a DNG carries in its XMP, read and written, for LightTable's
+/// stacks to carry their first source's.
+pub use camera_preview::{dng_base_anchor, with_base_anchor};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use errors::{AiModel, ErrorKind};
 pub use fonts::{CRAFT_FONTS, CraftFont};

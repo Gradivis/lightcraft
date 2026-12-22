@@ -283,7 +283,7 @@ const LT_XMP_NS: &str = "http://ns.gradivis.com/lighttable/1.0/";
 /// `packet` (an XMP packet) with `LightTable:BaseAnchor="x y"` on its first `rdf:Description` (V1005, LightTable fork,
 /// temporary): the point the raw's Adobe-like base anchors on, which no DNG tag carries. `packet` unchanged when it
 /// has no `rdf:Description` or already names the property.
-pub(crate) fn with_base_anchor(packet: &str, anchor: [f32; 2]) -> String {
+pub fn with_base_anchor(packet: &str, anchor: [f32; 2]) -> String {
     if packet.contains("LightTable:BaseAnchor") || !anchor.iter().all(|v| v.is_finite()) {
         return packet.to_owned();
     }
@@ -295,7 +295,7 @@ pub(crate) fn with_base_anchor(packet: &str, anchor: [f32; 2]) -> String {
 /// The base anchor a DNG carries in its XMP ([`with_base_anchor`]), as an attribute or as an element (exiftool, which
 /// LightTable's Neural Denoise runs over its DNG, rewrites it as one): `None` when it has none or it isn't two
 /// positive finite numbers.
-pub(crate) fn dng_base_anchor(bytes: &[u8]) -> Option<[f32; 2]> {
+pub fn dng_base_anchor(bytes: &[u8]) -> Option<[f32; 2]> {
     base_anchor_in(&lightcraft_meta::embedded(bytes).xmp?)
 }
 
