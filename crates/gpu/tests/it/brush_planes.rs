@@ -1,0 +1,359 @@
+//! The alpha planes of brush parts kept with a view's stages (`GpuStages`): a render that reuses them is the same
+//! picture, byte for byte, as one that draws everything, and each plane is reused exactly when nothing it was drawn from
+//! changed. Every step checks both: a plane kept too long shows in the picture, one never reused in the counts.
+
+use std::sync::Arc;
+
+use lightcraft_develop::{BrushStroke, DevelopSettings, LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape, Process};
+use lightcraft_geom::{Orientation, Point, Rect};
+use lightcraft_pipeline::{PixelWindow, RenderRequest, SourceInfo, StageCache};
+use lightcraft_raster::{Rgb32f, Rgba8};
+
+fn gpu() -> bool {
+    let ok = lightcraft_gpu::available();
+    if !ok {
+        lightcraft_testkit::skip!(Gpu, "no GPU adapter");
+    }
+    ok
+}
+
+fn scene(i: usize) -> Arc<Rgb32f> {
+    Arc::new(lightcraft_scenes::demo_library()[i].render(900, 600))
+}
+
+fn info() -> SourceInfo {
+    SourceInfo { raw: true, ..Default::default() }
+}
+
+fn fit() -> RenderRequest {
+    RenderRequest::fit(640, 640)
+}
+
+fn stroke(points: &[(f64, f64)], size: f64) -> BrushStroke {
+    BrushStroke { points: points.iter().map(|&(x, y)| Point::new(x, y)).collect(), size, ..Default::default() }
+}
+
+/// Back and forth over the picture with a fine brush: more dabs than the kernel takes, so the CPU draws it.
+fn long_stroke() -> BrushStroke {
+    let points: Vec<(f64, f64)> = (0..24).map(|i| (if (i / 2 + i) % 2 == 0 { 0.1 } else { 0.9 }, 0.15 + 0.06 * (i / 2) as f64)).collect();
+    stroke(&points, 0.002)
+}
+
+fn part(op: MaskOp, shape: MaskShape) -> MaskComponent {
+    MaskComponent { name: None, op, invert: false, shape }
+}
+
+fn mask(id: u32, exposure: f64, components: Vec<MaskComponent>) -> Mask {
+    Mask { id, components, adjust: LocalAdjustments { exposure, ..Default::default() }, ..Default::default() }
+}
+
+fn brush(strokes: Vec<BrushStroke>) -> MaskComponent {
+    part(MaskOp::Add, MaskShape::Brush { strokes })
+}
+
+/// One mask the CPU draws and one the kernel draws, each of two crossing strokes.
+fn painted() -> DevelopSettings {
+    let cross = stroke(&[(0.3, 0.2), (0.6, 0.8)], 0.03);
+    let wide = stroke(&[(0.2, 0.5), (0.7, 0.4)], 0.06);
+    DevelopSettings {
+        masks: vec![mask(1, 1.5, vec![brush(vec![long_stroke(), cross.clone()])]), mask(2, -1.2, vec![brush(vec![wide, cross])])],
+        ..Default::default()
+    }
+}
+
+fn strokes(m: &mut Mask) -> &mut Vec<BrushStroke> {
+    match &mut m.components[0].shape {
+        MaskShape::Brush { strokes } => strokes,
+        other => panic!("not a brush: {other:?}"),
+    }
+}
+
+/// A photo in one view, rendered with the view's stages and without.
+struct View {
+    src: Arc<Rgb32f>,
+    stages: StageCache,
+}
+
+impl View {
+    fn new(src: &Arc<Rgb32f>) -> View {
+        View { src: src.clone(), stages: StageCache::default() }
+    }
+
+    /// The picture, which must be what a render without stages makes, and the brush parts drawn and reused for it.
+    fn draw(&self, what: &str, s: &DevelopSettings, req: &RenderRequest) -> (Rgba8, (u64, u64)) {
+        let draw = |stages| lightcraft_gpu::try_render(&self.src, &info(), s, req, stages).unwrap_or_else(|e| panic!("{what}: {e:?}")).image;
+        let before = lightcraft_gpu::brush_plane_counts(&self.stages);
+        let warm = draw(Some(&self.stages));
+        let after = lightcraft_gpu::brush_plane_counts(&self.stages);
+        assert!(warm == draw(None), "{what}: the view's stages changed the picture");
+        (warm, (after.0 - before.0, after.1 - before.1))
+    }
+
+    fn step(&self, what: &str, s: &DevelopSettings, req: &RenderRequest, drawn_reused: (u64, u64)) -> Rgba8 {
+        let (image, counts) = self.draw(what, s, req);
+        assert_eq!(counts, drawn_reused, "{what}: brush parts (drawn, reused)");
+        image
+    }
+}
+
+/// `s` with the photo's own Exposure moved: nothing a brush is drawn from.
+fn brighter(s: &DevelopSettings) -> DevelopSettings {
+    let mut s = s.clone();
+    s.light.exposure += 0.4;
+    s
+}
+
+#[test]
+fn the_two_painted_masks_take_the_two_ways_of_drawing() {
+    let mut s = painted();
+    let plan = |s: &DevelopSettings| {
+        let p = lightcraft_pipeline::plan(&scene(1), &info(), s, &fit());
+        (p.frame.for_mask(true).into_owned(), p.w, p.h)
+    };
+    let (frame, w, h) = plan(&s);
+    let mut dabs =
+        |i: usize| strokes(&mut s.masks[i]).iter().map(|st| lightcraft_pipeline::masks::brush_dabs(st, &frame, w, h).dabs.len()).sum::<usize>();
+    // (`MAX_DABS` in render.rs)
+    assert!(dabs(0) > 4096, "{} dabs", dabs(0));
+    assert!(dabs(1) <= 4096, "{} dabs", dabs(1));
+}
+
+#[test]
+fn a_brush_is_drawn_again_only_when_it_changed() {
+    if !gpu() {
+        return;
+    }
+    let view = View::new(&scene(1));
+    let base = painted();
+    let first = view.step("first render", &base, &fit(), (2, 0));
+    assert!(first != view.step("Exposure", &brighter(&base), &fit(), (0, 2)));
+
+    // What is not drawn into the plane reuses it…
+    let kept: [(&str, fn(&mut DevelopSettings)); 6] = [
+        ("contrast", |s| s.light.contrast = 30.0),
+        ("noise reduction", |s| s.detail.nr_luminance = 40.0),
+        ("a mask's own exposure", |s| s.masks[0].adjust.exposure = -0.5),
+        ("a mask's amount", |s| s.masks[1].adjust.amount = 40.0),
+        ("a whole mask inverted", |s| s.masks[1].invert = true),
+        ("edges refined", |s| s.masks[1].refine = 50.0),
+    ];
+    for (what, edit) in kept {
+        let mut s = base.clone();
+        edit(&mut s);
+        assert!(view.step(what, &s, &fit(), (0, 2)) != first, "{what} shows");
+    }
+    let mut swapped = base.clone();
+    swapped.masks.swap(0, 1);
+    view.step("mask order", &swapped, &fit(), (0, 2));
+
+    // …and each thing that is draws that part again, and only that part.
+    let drawn: [(&str, fn(&mut Mask)); 9] = [
+        ("stroke added", |m| strokes(m).push(stroke(&[(0.8, 0.2), (0.8, 0.8)], 0.04))),
+        ("point moved", |m| strokes(m)[1].points[0].x += 0.1),
+        ("erase", |m| strokes(m)[1].erase = true),
+        ("feather", |m| strokes(m)[0].feather = 0.0),
+        ("size", |m| strokes(m)[0].size *= 2.0),
+        ("flow", |m| strokes(m)[0].flow = 40.0),
+        ("density", |m| strokes(m)[0].density = 40.0),
+        ("pen pressure", |m| strokes(m)[0].pressure = vec![0.3]),
+        ("part inverted", |m| m.components[0].invert = true),
+    ];
+    for i in 0..2 {
+        for (what, edit) in drawn {
+            view.draw("settle", &base, &fit());
+            let mut s = base.clone();
+            edit(&mut s.masks[i]);
+            let what = format!("{what}, mask {}", i + 1);
+            assert!(view.step(&what, &s, &fit(), (1, 1)) != first, "{what} shows");
+            assert!(view.step(&format!("{what}, undone"), &base, &fit(), (1, 1)) == first, "{what}: undo brings the picture back");
+        }
+    }
+
+    // A second mask of the same paint shares its plane; a hidden one's is let go.
+    view.draw("settle", &base, &fit());
+    let held = lightcraft_gpu::stage_bytes(&view.stages);
+    let mut copied = base.clone();
+    copied.masks.push(Mask { id: 3, adjust: LocalAdjustments { saturation: 60.0, ..Default::default() }, ..base.masks[0].clone() });
+    view.step("a mask duplicated", &copied, &fit(), (0, 3));
+    assert_eq!(lightcraft_gpu::stage_bytes(&view.stages), held);
+    let mut hidden = base.clone();
+    hidden.masks[0].visible = false;
+    view.step("a mask hidden", &hidden, &fit(), (0, 1));
+    assert!(lightcraft_gpu::stage_bytes(&view.stages) < held);
+    view.step("and shown", &base, &fit(), (1, 1));
+}
+
+#[test]
+fn a_brush_is_drawn_again_in_every_other_frame() {
+    if !gpu() {
+        return;
+    }
+    let base = painted();
+    let frames: [(&str, fn(&mut DevelopSettings)); 9] = [
+        ("crop", |s| s.crop.geometry.rect = Rect::new(0.1, 0.15, 0.8, 0.9)),
+        ("straighten", |s| {
+            s.crop.geometry.rect = Rect::new(0.1, 0.1, 0.9, 0.9);
+            s.crop.geometry.angle = 5.0;
+        }),
+        ("quarter turn", |s| s.orientation = Orientation::Rotate90),
+        ("flip", |s| s.crop.flip_h = true),
+        ("lens distortion", |s| s.optics.distortion = 30.0),
+        ("more lens distortion", |s| s.optics.distortion = 45.0),
+        ("perspective", |s| s.geometry.vertical = 20.0),
+        ("process V15", |s| s.process = Process::V15.version()),
+        ("process V14", |s| s.process = Process::V14.version()),
+    ];
+    let view = View::new(&scene(1));
+    let first = view.step("first render", &base, &fit(), (2, 0));
+    for (what, edit) in frames {
+        let mut s = base.clone();
+        edit(&mut s);
+        assert!(view.step(what, &s, &fit(), (2, 0)) != first, "{what} shows");
+        view.step(&format!("{what}, Exposure"), &brighter(&s), &fit(), (0, 2));
+        // (a view keeps its last two frames)
+        assert!(view.step(&format!("{what}, undone"), &base, &fit(), (0, 2)) == first);
+    }
+
+    // On the photo or on the corrected picture: the same strokes land elsewhere under a warp.
+    let mut warped = base.clone();
+    warped.optics.distortion = 45.0;
+    for i in 0..2 {
+        let on_photo = view.draw("settle", &warped, &fit()).0;
+        let mut s = warped.clone();
+        s.masks[i].on_photo = false;
+        assert!(view.step("on the corrected picture", &s, &fit(), (1, 1)) != on_photo);
+    }
+}
+
+#[test]
+fn a_brush_is_drawn_again_for_every_window_size_and_photo() {
+    if !gpu() {
+        return;
+    }
+    let base = painted();
+    let at = |x: usize| RenderRequest { window: Some(PixelWindow { x, y: 200, w: 320, h: 240 }), ..RenderRequest::fit(1200, 1200) };
+    let photo = scene(1);
+    let view = View::new(&photo);
+    view.step("window", &base, &at(300), (2, 0));
+    view.step("window, Exposure", &brighter(&base), &at(300), (0, 2));
+    view.step("window moved", &base, &at(340), (2, 0));
+    view.step("window moved back", &base, &at(300), (0, 2));
+    view.step("the whole frame", &base, &fit(), (2, 0));
+    view.step("a smaller one", &base, &RenderRequest::fit(500, 500), (2, 0));
+    view.step("the whole frame again", &brighter(&base), &fit(), (0, 2));
+
+    // The next photo in the same view, of the same size, then back.
+    let next = View { src: scene(2), stages: view.stages };
+    next.step("next photo", &base, &fit(), (2, 0));
+    let back = View { src: photo, stages: next.stages };
+    back.step("photo before", &base, &fit(), (0, 2));
+}
+
+#[test]
+fn two_views_at_once_keep_their_own_planes() {
+    if !gpu() {
+        return;
+    }
+    let photo = scene(1);
+    let mut other = painted();
+    strokes(&mut other.masks[0]).pop();
+    strokes(&mut other.masks[1])[0].size = 0.1;
+    let (one, two) = (View::new(&photo), View::new(&photo));
+    let drag = |view: &View, s: &DevelopSettings| {
+        for k in 0..6 {
+            let mut s = s.clone();
+            s.light.exposure = 0.1 * f64::from(k);
+            view.draw("two views", &s, &fit());
+        }
+    };
+    std::thread::scope(|t| {
+        t.spawn(|| drag(&one, &painted()));
+        t.spawn(|| drag(&two, &other));
+    });
+    for view in [&one, &two] {
+        assert_eq!(lightcraft_gpu::brush_plane_counts(&view.stages), (2, 10));
+    }
+    // two renders of one view at once, painted differently (`draw`'s counts would mix them)
+    let shared = StageCache::default();
+    let pictures = |s: &DevelopSettings| {
+        for _ in 0..6 {
+            let draw = |stages| lightcraft_gpu::try_render(&photo, &info(), s, &fit(), stages).expect("gpu render").image;
+            assert!(draw(Some(&shared)) == draw(None), "another render of the view changed the picture");
+        }
+    };
+    std::thread::scope(|t| {
+        t.spawn(|| pictures(&painted()));
+        t.spawn(|| pictures(&other));
+    });
+}
+
+/// Auto Mask and the ranges select by the photo's pixels: they are never kept, and follow every change to it.
+#[test]
+fn masks_that_read_the_photo_still_follow_it() {
+    if !gpu() {
+        return;
+    }
+    let auto = BrushStroke { auto_mask: true, ..stroke(&[(0.2, 0.5), (0.7, 0.4)], 0.1) };
+    let plain = stroke(&[(0.3, 0.2), (0.6, 0.8)], 0.08);
+    let luminance = MaskShape::LuminanceRange { lo: 0.5, hi: 0.8, lo_feather: 0.1, hi_feather: 0.1 };
+    let colour = MaskShape::ColorRange { samples: vec![[0.6, 0.0, 0.0]], refine: 50.0 };
+    // the brush parts each has that can be kept
+    let cases = [
+        ("Auto Mask", vec![brush(vec![auto.clone()])], 0),
+        ("Auto Mask on one stroke of two", vec![brush(vec![plain.clone(), auto])], 0),
+        ("luminance range", vec![part(MaskOp::Add, luminance.clone())], 0),
+        ("colour range", vec![part(MaskOp::Add, colour)], 0),
+        ("brush over a luminance range", vec![brush(vec![plain]), part(MaskOp::Intersect, luminance)], 1),
+    ];
+    for (what, components, kept) in cases {
+        let view = View::new(&scene(1));
+        let s = DevelopSettings { masks: vec![mask(1, -4.0, components)], ..Default::default() };
+        view.step(what, &s, &fit(), (kept, 0));
+        view.step(&format!("{what}, Exposure"), &brighter(&s), &fit(), (0, kept));
+        let mut smooth = s.clone();
+        smooth.detail.nr_luminance = 80.0;
+        view.step(&format!("{what}, noise reduction"), &smooth, &fit(), (0, kept));
+        let next = View { src: scene(2), stages: view.stages };
+        next.step(&format!("{what}, next photo"), &s, &fit(), (kept, 0));
+    }
+}
+
+#[test]
+fn a_failed_render_leaves_no_planes() {
+    if !gpu() {
+        return;
+    }
+    let view = View::new(&scene(1));
+    lightcraft_gpu::inject_fault(lightcraft_gpu::Fault::DropWork);
+    assert!(lightcraft_gpu::render(&view.src, &info(), &painted(), &fit(), Some(&view.stages)).is_none());
+    lightcraft_gpu::reset_failures();
+    assert_eq!(lightcraft_gpu::brush_plane_counts(&view.stages), (0, 0));
+    assert_eq!(lightcraft_gpu::stage_bytes(&view.stages), 0);
+    view.step("the render after it", &painted(), &fit(), (2, 0));
+}
+
+/// The planes count as the view's memory, and a mask of any number of parts keeps a bounded number of them.
+#[test]
+fn kept_planes_are_counted_and_bounded() {
+    if !gpu() {
+        return;
+    }
+    let req = RenderRequest::fit(1600, 1600);
+    let held = |parts: usize| {
+        let row = |i: usize| 0.02 + 0.95 * i as f64 / parts as f64;
+        let components: Vec<_> = (0..parts).map(|i| brush(vec![stroke(&[(0.2, row(i)), (0.7, row(i))], 0.01)])).collect();
+        let s = DevelopSettings { masks: vec![mask(1, 1.0, components)], ..Default::default() };
+        let view = View::new(&scene(1));
+        view.step("first render", &s, &req, (parts as u64, 0));
+        let (image, (drawn, reused)) = view.draw("second render", &s, &req);
+        assert_eq!(drawn + reused, parts as u64);
+        (lightcraft_gpu::stage_bytes(&view.stages), reused as usize, image.data.len() * 4)
+    };
+    let (none, _, plane) = held(0);
+    let (two, reused, _) = held(2);
+    assert_eq!((two - none, reused), (2 * plane, 2));
+    let (many, reused, _) = held(40);
+    assert!(reused > 2 && reused < 40, "{reused} of 40 parts kept");
+    assert_eq!(many - none, reused * plane);
+    assert_eq!(held(60).0, many, "more parts hold no more");
+}

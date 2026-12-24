@@ -4,6 +4,7 @@
 //! threads would change, and `tests/display.rs` and `tests/window_pending.rs` adopt (or wait for) the
 //! window's device, once per process.
 
+mod brush_planes;
 mod equivalence;
 mod fallback;
 #[cfg(not(target_arch = "wasm32"))]
