@@ -261,7 +261,8 @@ walks the drive.
   kernel or, past 4096 dabs, on the CPU) stays with the stages (`BrushPlane`) and later renders combine it as it is. It is
   reused only when the source, the frame, the output size, the part's invert and every stroke are equal, compared as
   values. Only a render that succeeded leaves its planes, only those it used, at most 128 MiB per output size. Auto
-  Mask, range and AI parts are drawn for every render. `brush_plane_counts` says how many were drawn and reused.
+  Mask, range and AI parts are drawn for every render. `brush_plane_counts` says how many were drawn and reused
+  (`tests/it/brush_planes.rs`; with `LIGHTCRAFT_GPU_REQUIRED` set these tests fail without a GPU instead of skipping).
 - One command encoder per render; the only mid-render readback is the airlight samples (dehaze, when
   the dark channel is recomputed). Dropped buffers are recycled (exact size, ≤ 2 GB pool) once the
   thread that dropped them has submitted — allocating and zero-filling fresh 100–300 MB buffers
