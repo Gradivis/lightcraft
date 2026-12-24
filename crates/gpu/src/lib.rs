@@ -610,6 +610,21 @@ pub fn stage_bytes(stages: &StageCache) -> usize {
     }
 }
 
+/// How many brush parts of masks a view's GPU renders drew and how many they reused from an earlier render,
+/// `(drawn, reused)`, since its stages were made (a diagnostic). Parts painted with Auto Mask follow the photo's pixels:
+/// they are drawn for every render and counted in neither.
+pub fn brush_plane_counts(stages: &StageCache) -> (u64, u64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stages.peek_extension::<GpuStages>().map(|g| g.brush_counts()).unwrap_or_default()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = stages;
+        (0, 0)
+    }
+}
+
 /// Render `src` with `s` on the GPU, reusing the device-resident stages kept with `stages` (the
 /// view's CPU stage cache). `None`: render on the CPU instead. [`try_render`] also says why.
 pub fn render(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest, stages: Option<&StageCache>) -> Option<Rendered> {
@@ -770,10 +785,13 @@ fn run(
         // A simulated failure stops GPU use on this thread only (see `BROKEN_HERE`).
         let stop = |reason: &str| if fault.is_some() { mark_broken_here(reason) } else { mark_broken(reason) };
         let _ = ctx::take_failure(); // nothing left over from an earlier render on this thread
+        let mut brushes = render::BrushPlanes::default();
         let (r, scoped) = {
             let _scope = ctx::RenderScope::new(gpu);
             let errors = ctx::ErrorScopes::push(gpu);
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render::render(gpu, src, info, s, req, ext.as_deref(), fault, display)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render::render(gpu, src, info, s, req, ext.as_deref(), fault, display, &mut brushes)
+            }));
             (r, errors.pop())
         };
         // An error the device raised explains the readback failures that follow it; a buffer
@@ -790,6 +808,7 @@ fn run(
             }
             (Ok(r), Some(f)) => {
                 // the view's cached device stages may hold results of the failed passes
+                drop(brushes);
                 if let Some(e) = &ext {
                     e.clear();
                 }
@@ -822,7 +841,12 @@ fn run(
             (Ok(Some(_)), None) if BROKEN.load(Ordering::Relaxed) => {
                 format!("device failure during the render: {}", unavailable_reason().unwrap_or_default())
             }
-            (Ok(Some(r)), None) => return Ok(r),
+            (Ok(Some(r)), None) => {
+                if let Some(e) = &ext {
+                    e.keep_brushes(src, brushes);
+                }
+                return Ok(r);
+            }
             // every path of `render::render` that gives up records a failure first; should one
             // not, the CPU renders it rather than nothing
             (Ok(None), None) => "GPU render: no image came back".to_string(),

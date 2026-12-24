@@ -257,6 +257,11 @@ walks the drive.
 - Stage cache: `GpuStages` mirrors `StageCache` (same keys: source identity + `geo`, `lin_key`,
   per-plane radii) and lives in it as an extension, so the UI needs no change. The uploaded source is
   kept per view. A tone / colour / exposure drag re-runs one dispatch of `finish` plus the readback.
+- Brush planes: a brush part of a mask painted without Auto Mask reads no pixels, so its alpha plane (drawn by the
+  kernel or, past 4096 dabs, on the CPU) stays with the stages (`BrushPlane`) and later renders combine it as it is. It is
+  reused only when the source, the frame, the output size, the part's invert and every stroke are equal, compared as
+  values. Only a render that succeeded leaves its planes, only those it used, at most 128 MiB per output size. Auto
+  Mask, range and AI parts are drawn for every render. `brush_plane_counts` says how many were drawn and reused.
 - One command encoder per render; the only mid-render readback is the airlight samples (dehaze, when
   the dark channel is recomputed). Dropped buffers are recycled (exact size, ≤ 2 GB pool) once the
   thread that dropped them has submitted — allocating and zero-filling fresh 100–300 MB buffers

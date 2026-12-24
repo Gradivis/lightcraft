@@ -2,12 +2,13 @@
 //! on the CPU otherwise (per-stage hybrid). Stage results stay on the device and are cached per
 //! view exactly like [`lightcraft_pipeline::StageCache`] (same keys, see [`lightcraft_pipeline::Plan`]).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use lightcraft_develop::DevelopSettings;
+use lightcraft_develop::{BrushStroke, DevelopSettings};
 use lightcraft_geom::Orientation;
 use lightcraft_pipeline::finish::{FinishParams, FinishParamsInput, MASK_TERMS, mask_terms};
-use lightcraft_pipeline::geometry::SampleMode;
+use lightcraft_pipeline::geometry::{Frame, SampleMode};
 use lightcraft_pipeline::local::plane_at;
 use lightcraft_pipeline::nrc_joint::JointNoise;
 use lightcraft_pipeline::{Plan, RenderRequest, Rendered, SourceInfo, local};
@@ -24,9 +25,16 @@ pub struct GpuStages {
     entries: Mutex<Vec<Entry>>,
     /// The uploaded source (a view renders one photo at several sizes).
     source: Mutex<Option<(Weak<Rgb32f>, Arc<Buf>)>>,
+    /// Brush parts drawn, and taken from the planes kept, by this view's renders (see [`BrushPlanes`]).
+    brushes_drawn: AtomicU64,
+    brushes_reused: AtomicU64,
 }
 
 const CAPACITY: usize = 2;
+
+/// Most device bytes of brush planes kept for one output size (a view holds [`CAPACITY`] sizes): eight
+/// planes of a 4 MP view, two of a 5K one. Parts past it are drawn for every render, as if never kept.
+const BRUSH_PLANE_BYTES: usize = 128 << 20;
 
 #[derive(Clone)]
 struct Entry {
@@ -40,6 +48,59 @@ struct Entry {
     /// The noise at black the signed spot heal works in (`lightcraft_pipeline::black_noise`), keyed by `Plan::noise_key` too.
     black_noise: Option<(u64, Option<f32>)>,
     planes: Planes,
+    /// The planes of the brush parts the last finished render used.
+    brushes: Vec<Arc<BrushPlane>>,
+}
+
+/// The alpha plane of one brush part of a mask (after the part's invert, before it is combined), with
+/// everything it was drawn from. A brush without Auto Mask never reads the photo's pixels.
+struct BrushPlane {
+    /// The frame its strokes were placed in ([`Frame::for_mask`]).
+    frame: Frame,
+    size: (usize, usize),
+    invert: bool,
+    strokes: Vec<BrushStroke>,
+    plane: Arc<Buf>,
+}
+
+/// The brush planes of one render: those its view kept from an earlier one, and those the view keeps
+/// from this one once it has succeeded ([`GpuStages::keep_brushes`]).
+#[derive(Default)]
+pub struct BrushPlanes {
+    geo: u64,
+    had: Vec<Arc<BrushPlane>>,
+    keep: Vec<Arc<BrushPlane>>,
+    /// How many more planes fit [`BRUSH_PLANE_BYTES`].
+    room: usize,
+    drawn: u64,
+    reused: u64,
+}
+
+impl BrushPlanes {
+    /// For a render of `n` pixels in frame `geo`, whose view kept `had`.
+    fn new(geo: u64, had: Vec<Arc<BrushPlane>>, n: usize) -> BrushPlanes {
+        BrushPlanes { geo, had, room: BRUSH_PLANE_BYTES / (n * 4).max(1), ..Default::default() }
+    }
+
+    /// The plane of this brush part if it was drawn before from exactly these inputs.
+    fn find(&mut self, frame: &Frame, size: (usize, usize), invert: bool, strokes: &[BrushStroke]) -> Option<Arc<Buf>> {
+        let same = |b: &&Arc<BrushPlane>| b.size == size && b.invert == invert && b.frame == *frame && b.strokes == strokes;
+        let Some(hit) = self.keep.iter().chain(&self.had).find(same).cloned() else {
+            self.drawn += 1;
+            return None;
+        };
+        self.reused += 1;
+        let plane = hit.plane.clone();
+        self.add(hit);
+        Some(plane)
+    }
+
+    fn add(&mut self, b: Arc<BrushPlane>) {
+        if self.room > 0 && !self.keep.iter().any(|k| Arc::ptr_eq(k, &b)) {
+            self.room -= 1;
+            self.keep.push(b);
+        }
+    }
 }
 
 /// Spatial planes of one linear image (`key` = its `lin_key`), each tagged with its radius.
@@ -67,6 +128,21 @@ impl GpuStages {
         while v.len() > CAPACITY {
             v.remove(0);
         }
+    }
+
+    /// Keep the brush planes a render used in place of those kept before. Only for a render that
+    /// succeeded: a failed one may have left them undrawn.
+    pub(crate) fn keep_brushes(&self, src: &Arc<Rgb32f>, b: BrushPlanes) {
+        self.brushes_drawn.fetch_add(b.drawn, Ordering::Relaxed);
+        self.brushes_reused.fetch_add(b.reused, Ordering::Relaxed);
+        if let Some(e) = self.lock().iter_mut().find(|e| e.geo == b.geo && std::ptr::eq(e.src.as_ptr(), Arc::as_ptr(src))) {
+            e.brushes = b.keep;
+        }
+    }
+
+    /// Brush parts drawn and reused so far.
+    pub(crate) fn brush_counts(&self) -> (u64, u64) {
+        (self.brushes_drawn.load(Ordering::Relaxed), self.brushes_reused.load(Ordering::Relaxed))
     }
 
     fn source(&self, src: &Arc<Rgb32f>, upload: impl FnOnce() -> Buf) -> Arc<Buf> {
@@ -121,6 +197,7 @@ impl GpuStages {
             p.texture.iter().for_each(|(_, b)| add(b));
             p.sharpen.iter().for_each(|(_, b)| add(b));
             p.dark.iter().for_each(|(_, b, _)| add(b));
+            e.brushes.iter().for_each(|b| add(&b.plane));
         }
         if let Some((_, b)) = &*self.source.lock().unwrap_or_else(|e| e.into_inner()) {
             add(b);
@@ -748,7 +825,8 @@ fn can_display(gpu: &Gpu, plan: &Plan<'_>, req: &RenderRequest) -> bool {
 
 /// Render on `gpu`, reusing `stages` (if given); with `display`, into a texture when
 /// [`can_display`]. `None` (or a result the caller discards) when the render failed: the reason is
-/// recorded with [`crate::ctx::fail`].
+/// recorded with [`crate::ctx::fail`]. `brushes` takes the brush planes used, for
+/// [`GpuStages::keep_brushes`] once the caller knows the render succeeded.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     gpu: &Gpu,
@@ -759,6 +837,7 @@ pub fn render(
     stages: Option<&GpuStages>,
     fault: Option<crate::Fault>,
     display: bool,
+    brushes: &mut BrushPlanes,
 ) -> Option<Output> {
     let _in_flight = InFlight::new();
     let mut t = profiling().then(std::time::Instant::now);
@@ -792,6 +871,9 @@ pub fn render(
     }
     let s = &*plan.settings;
     let cached = stages.and_then(|c| c.get(src, plan.geo));
+    if stages.is_some() {
+        *brushes = BrushPlanes::new(plan.geo, cached.as_ref().map(|e| e.brushes.clone()).unwrap_or_default(), n);
+    }
     let mut host = Host::default();
     let mut cx = Cx::new(gpu);
     lap("plan", &mut t, &mut cx);
@@ -847,11 +929,20 @@ pub fn render(
     }
     lap("planes", &mut t, &mut cx);
     if let Some(c) = stages {
-        c.put(Entry { src: Arc::downgrade(src), geo: plan.geo, sampled, lin: Some((plan.lin_key, lin.clone())), colour_noise, black_noise, planes });
+        c.put(Entry {
+            src: Arc::downgrade(src),
+            geo: plan.geo,
+            sampled,
+            lin: Some((plan.lin_key, lin.clone())),
+            colour_noise,
+            black_noise,
+            planes,
+            brushes: brushes.had.clone(),
+        });
     }
 
     // 4. masks
-    let (masks, terms) = masks(&mut cx, &lin, &prep, &plan, &mut host);
+    let (masks, terms) = masks(&mut cx, &lin, &prep, &plan, &mut host, brushes);
     lap("masks", &mut t, &mut cx);
 
     // 5. per-pixel stage
@@ -1669,10 +1760,26 @@ fn guided_cross(cx: &mut Cx<'_>, guide: &Buf, p: &Buf, w: usize, h: usize, sigma
     q
 }
 
+/// The strokes of a brush part that reads no pixels: one without an Auto Mask stroke.
+fn plain_brush(shape: &lightcraft_develop::MaskShape) -> Option<&Vec<BrushStroke>> {
+    match shape {
+        lightcraft_develop::MaskShape::Brush { strokes } if !strokes.iter().any(|st| st.auto_mask) => Some(strokes),
+        _ => None,
+    }
+}
+
 /// Evaluate the masks (`lightcraft_pipeline::masks::evaluate`): their alpha planes (concatenated,
 /// followed by the blurred chromaticity when local Moiré / Noise need it) and their adjustment
-/// terms. Shapes without a kernel (Sky, Subject, …) run on the CPU.
-fn masks(cx: &mut Cx<'_>, lin: &Buf, prep: &Prep, plan: &Plan<'_>, host: &mut Host) -> (Option<Buf>, Vec<[f32; MASK_TERMS]>) {
+/// terms. Shapes without a kernel (Sky, Subject, …) run on the CPU. Brush parts without Auto Mask are
+/// taken from `brushes` when nothing they are drawn from changed; every other shape reads the photo.
+fn masks(
+    cx: &mut Cx<'_>,
+    lin: &Buf,
+    prep: &Prep,
+    plan: &Plan<'_>,
+    host: &mut Host,
+    brushes: &mut BrushPlanes,
+) -> (Option<Buf>, Vec<[f32; MASK_TERMS]>) {
     use lightcraft_develop::{MaskOp, MaskShape};
     let s = &*plan.settings;
     let list: Vec<_> = lightcraft_pipeline::masks::evaluated(&s.masks, &plan.frame, plan.w, plan.h).collect();
@@ -1707,6 +1814,13 @@ fn masks(cx: &mut Cx<'_>, lin: &Buf, prep: &Prep, plan: &Plan<'_>, host: &mut Ho
                 MaskOp::Intersect => 3,
             };
             first = false;
+            let k = [n as u32, 0, mi as u32, op];
+            let plain_brush = plain_brush(&comp.shape);
+            if let Some(b) = plain_brush.and_then(|strokes| brushes.find(frame, (w, h), comp.invert, strokes)) {
+                cx.run("combine", &k, &[None, None, None, Some(&b), Some(&alpha)], groups1(n));
+                continue;
+            }
+            let keep = plain_brush.filter(|_| brushes.room > 0);
             let mut p = vec![w as u32, h as u32, 0, comp.invert as u32];
             p.extend_from_slice(&aff);
             let f32s = |v: &[f64]| v.iter().map(|x| (*x as f32).to_bits()).collect::<Vec<u32>>();
@@ -1798,8 +1912,11 @@ fn masks(cx: &mut Cx<'_>, lin: &Buf, prep: &Prep, plan: &Plan<'_>, host: &mut Ho
                 Some(k) => {
                     p[2] = k;
                     let aux = (!aux.is_empty()).then(|| cx.gpu.upload(&aux));
-                    cx.run("shape", &p, &[Some(lin), Some(&prep.log_l), aux.as_ref(), Some(&comp_plane), Some(&alpha)], groups2(w, h, [16, 16]));
-                    None
+                    // (a plane that is kept needs a buffer of its own)
+                    let own = keep.map(|_| cx.gpu.buffer(n));
+                    let to = own.as_ref().unwrap_or(&comp_plane);
+                    cx.run("shape", &p, &[Some(lin), Some(&prep.log_l), aux.as_ref(), Some(to), Some(&alpha)], groups2(w, h, [16, 16]));
+                    own
                 }
                 None => {
                     // no kernel: evaluate on the CPU
@@ -1812,9 +1929,12 @@ fn masks(cx: &mut Cx<'_>, lin: &Buf, prep: &Prep, plan: &Plan<'_>, host: &mut Ho
                     Some(cx.gpu.upload(&v.data))
                 }
             };
-            let cbuf = plane.as_ref().unwrap_or(&comp_plane);
-            let k = [n as u32, 0, mi as u32, op];
+            let plane = plane.map(Arc::new);
+            let cbuf = plane.as_deref().unwrap_or(&comp_plane);
             cx.run("combine", &k, &[None, None, None, Some(cbuf), Some(&alpha)], groups1(n));
+            if let (Some(strokes), Some(plane)) = (keep, plane) {
+                brushes.add(Arc::new(BrushPlane { frame: frame.clone(), size: (w, h), invert: comp.invert, strokes: strokes.clone(), plane }));
+            }
         }
         if m.refine > 0.0 {
             // Refine Edges (`masks::evaluate_one`): the combined alpha follows the photo's edges,
