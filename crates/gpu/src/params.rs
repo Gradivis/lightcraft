@@ -163,6 +163,8 @@ const FIELDS: &[(&str, usize)] = &[
     ("GAM1", 1),
     // HL1 (temporary, see upstream #3992 area; drop when fixed upstream): `FinishParams::hl1`
     ("HL1", 1),
+    // SEP1 (LightTable fork process V1007, temporary): `FinishParams::sep1`
+    ("SEP1", 1),
     // DET1 (temporary, LightTable fork process V1001): `FinishParams::det1`
     ("DET1", 1),
     // TONE2 (temporary, LightTable fork process V1003): `FinishParams::tone2`, on, then its window's two edges
@@ -457,6 +459,7 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     p.fs("OUT_Y", &fp.out_luma);
     p.b("GAM1", fp.gam1);
     p.b("HL1", fp.hl1);
+    p.f("SEP1", fp.sep1);
     p.f("DET1", fp.det1);
     let (trc, gamma) = fp.out_trc.code();
     p.u("OUT_TRC", trc);

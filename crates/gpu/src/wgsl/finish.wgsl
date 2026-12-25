@@ -703,8 +703,18 @@ fn gam1_saturated(d: vec3<f32>) -> f32 {
     return sstep(0.5, 0.9, (mx - max(min(d.x, min(d.y, d.z)), 0.0)) / mx);
 }
 
-// ... `finish::gam1_highlight`, the fit under the peak (a saturated colour gives up luminance, not chroma) ...
-fn gam1_highlight(d: vec3<f32>, o: f32, top: f32) -> vec3<f32> {
+// SEP1 (LightTable fork process V1007, temporary): `finish::sep1_saturated` (`SEP1_SATURATED` 0.82 / 0.92) ...
+fn sep1_saturated(d: vec3<f32>) -> f32 {
+    let mx = max(d.x, max(d.y, d.z));
+    if (mx <= 0.0) {
+        return 0.0;
+    }
+    return sstep(0.82, 0.92, (mx - max(min(d.x, min(d.y, d.z)), 0.0)) / mx);
+}
+
+// ... `finish::gam1_highlight_sep` (`sep1` 0: `finish::gam1_highlight`), the fit under the peak (a saturated colour
+// gives up luminance, not chroma) ...
+fn gam1_highlight(d: vec3<f32>, o: f32, top: f32, sep1: f32) -> vec3<f32> {
     let mx = max(d.x, max(d.y, d.z));
     if (mx <= top) {
         return d;
@@ -714,13 +724,20 @@ fn gam1_highlight(d: vec3<f32>, o: f32, top: f32) -> vec3<f32> {
     let x = mx / top;
     let a = gam1_saturated(d) * (1.0 - sstep(1.0, 3.0, log2(x)));
     let old = d + (oc - d) * t;
+    let w = sep1 * sep1_saturated(d);
+    if (w > 0.0) {
+        let lum_s = max(o, 0.0) / x;
+        let u = w * clamp((oc - lum_s) / max(top - lum_s, 1e-6), 0.0, 1.0);
+        let s = d / x;
+        return old + (s + (vec3<f32>(top) - s) * u - old) * a;
+    }
     return old + (d / x - old) * a;
 }
 
 // ... and `finish::gam1_gamut`, the output gamut map: negatives as before, the peak by `gam1_highlight`.
 fn gam1_gamut(r: vec3<f32>, luma: vec3<f32>, top: f32) -> vec3<f32> {
     let q = gamut_apply(r, luma, gamut_scale(r, luma, 3.0e38), 3.0e38);
-    return gam1_highlight(q, dot(luma, q), top);
+    return gam1_highlight(q, dot(luma, q), top, 0.0);
 }
 
 // HL1 (temporary, see upstream #3992 area; drop when fixed upstream): `finish::hl1_shoulder` ...
@@ -751,6 +768,21 @@ fn hl1_highlight(d: vec3<f32>, o_in: f32, top: f32) -> vec3<f32> {
     let a = gam1_saturated(d) * (1.0 - near_white);
     let k = m_sat / max(mx, 1e-9);
     let old = d + (o - d) * t;
+    // `finish::hl1_highlight_sep`: SEP1, only for a saturated colour past the peak whose lost luminance clears
+    // `SEP1_SHARE` (0.1 / 0.3) of its room
+    var w = 0.0;
+    if (mx > top) {
+        w = pf(F_SEP1) * sep1_saturated(d);
+    }
+    if (w > 0.0) {
+        let lum = max(o_in, 0.0);
+        let share = clamp((o - lum * top / mx) / max(m_sat - lum * k, 1e-6), 0.0, 1.0);
+        let u = w * share * sstep(0.1, 0.3, share);
+        if (u > 0.0) {
+            let s = d * k;
+            return old + (s + (vec3<f32>(m_sat) - s) * u - old) * a;
+        }
+    }
     return old + (d * k - old) * a;
 }
 
@@ -964,9 +996,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (lift > 0.0 && o > 0.0) {
                 d = d * (o2 / o);
             }
-            d = gam1_highlight(d, o2, peak * 8.0);
+            d = gam1_highlight(d, o2, peak * 8.0, pf(F_SEP1));
         } else if (pu(F_GAM1) != 0u) {
-            d = gam1_highlight(d, o, peak);
+            d = gam1_highlight(d, o, peak, 0.0);
         } else {
             let mx = max(d.x, max(d.y, d.z));
             if (mx > peak) {

@@ -158,12 +158,17 @@ pub enum Process {
     /// far as their unclipped channels ask for it, instead of to neutral: a clipped blue sky no longer turns cyan
     /// (`DevelopSettings::own_colour_highlights`). Changes the decode only. LightTable's fork (RIM1, temporary).
     V1006,
+    /// V1006, with a raw's saturated highlights past the output peak keeping their separation: part of the luminance the
+    /// chroma-keeping fit (HL1) gives up there is carried as a little white, so neighbouring light trails and LED dots no
+    /// longer land on one colour (`finish::SEP1`). Changes the highlight fit only. LightTable's fork (SEP1,
+    /// temporary).
+    V1007,
 }
 
 impl Process {
     /// Every process, oldest first (`ProcessVersion(9)` names none and renders as V8; 11 and 12 name none and
     /// render as V10; 20 to 1000 name none and render as V19; 1002 is reserved, names none and renders as V1001).
-    pub const ALL: [Process; 21] = [
+    pub const ALL: [Process; 22] = [
         Process::V1,
         Process::V2,
         Process::V3,
@@ -185,8 +190,9 @@ impl Process {
         Process::V1004,
         Process::V1005,
         Process::V1006,
+        Process::V1007,
     ];
-    pub const LATEST: Process = Process::V1006;
+    pub const LATEST: Process = Process::V1007;
 
     pub const fn version(self) -> ProcessVersion {
         match self {
@@ -211,6 +217,7 @@ impl Process {
             Process::V1004 => ProcessVersion(1004),
             Process::V1005 => ProcessVersion(1005),
             Process::V1006 => ProcessVersion(1006),
+            Process::V1007 => ProcessVersion(1007),
         }
     }
 }
