@@ -471,7 +471,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         .into_iter()
                         .filter_map(|id| s.develop_of(id).map(|d| (id, d)))
                         .filter(|(_, d)| d.process.is_outdated())
-                        .filter_map(|(id, d)| s.develop_op(id, DevelopSettings { process: ProcessVersion::LATEST, ..(*d).clone() }, LABEL))
+                        .filter_map(|(id, d)| s.develop_op(id, updated_to_latest(&d), LABEL))
                         .collect();
                     let n = ops.len();
                     if n > 0 {
@@ -1949,5 +1949,38 @@ mod recipe_tests {
         // a mix that isn't neutral was stored already
         let swap = recipe_partial(&recipe(&[("channelMixer.red.red", 0.0), ("channelMixer.red.blue", 100.0)])).expect("stored");
         assert_eq!(swap, json!({"channel_mixer": {"red": {"red": 0.0, "blue": 100.0}}}));
+    }
+}
+
+/// `d` on the latest process. MODES (LightTable fork, temporary): a photo that rendered with HL1 (V5 to V1006, no
+/// highlight choice stored) keeps it as Vivid lights, since unset means Smooth from V1007.
+pub(crate) fn updated_to_latest(d: &DevelopSettings) -> DevelopSettings {
+    use lightcraft_develop::{Highlights, Process};
+    let mut new = DevelopSettings { process: ProcessVersion::LATEST, ..d.clone() };
+    if new.profile.highlights.is_none() && (Process::V5..Process::V1007).contains(&d.process.process()) {
+        new.profile.highlights = Some(Highlights::VividLights);
+    }
+    new
+}
+
+#[cfg(test)]
+mod modes_tests {
+    use lightcraft_develop::{DevelopSettings, Highlights, Process, ProcessVersion};
+
+    /// MODES: Update to Current Process keeps HL1's fit as Vivid lights on a photo that rendered with it, and leaves
+    /// a stated choice and a photo from before HL1 alone.
+    #[test]
+    fn update_to_current_process_keeps_the_highlight_fit() {
+        let at = |p: Process, h| {
+            let mut d = DevelopSettings { process: p.version(), ..DevelopSettings::default() };
+            d.profile.highlights = h;
+            let new = super::updated_to_latest(&d);
+            assert_eq!(new.process, ProcessVersion::LATEST);
+            new.profile.highlights
+        };
+        assert_eq!(at(Process::V1006, None), Some(Highlights::VividLights));
+        assert_eq!(at(Process::V5, None), Some(Highlights::VividLights));
+        assert_eq!(at(Process::V4, None), None);
+        assert_eq!(at(Process::V1006, Some(Highlights::Smooth)), Some(Highlights::Smooth));
     }
 }

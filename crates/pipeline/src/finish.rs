@@ -413,6 +413,9 @@ impl FinishParams {
         let lr = crate::proraw::active(s, info);
         let lr_hs = lr.and_then(|_| crate::proraw::LrHs::new(l.highlights, l.shadows));
         let proraw = lr.map(|t| crate::proraw::ProRawMap::new(t, l.exposure, l.contrast, l.whites, l.blacks, lr_hs.is_some(), peak));
+        // MODES (LightTable fork, temporary): `profile.highlights` Smooth leaves a raw to upstream's highlight and gamut
+        // fit; the GPU takes the three flags from here, so CPU and WGSL stay in step
+        let smooth = info.raw && proraw.is_none() && s.profile.smooth_highlights(s.process.process());
         FinishParams {
             peak,
             // the channel mixer and the calibration primaries, composed (each only when its section is on)
@@ -436,9 +439,9 @@ impl FinishParams {
             tone2: tone2_key
                 .filter(|_| proraw.is_none() && s.process.process() >= Process::V1003)
                 .map(|key| (key + ev + TONE2_WINDOW.0, key + ev + TONE2_WINDOW.1)),
-            gam1: proraw.is_none() && s.process.process() >= Process::V5,
-            hl1: info.raw && proraw.is_none() && s.process.process() >= Process::V5,
-            sep1: if info.raw && proraw.is_none() && s.process.process() >= Process::V1007 { SEP1 } else { 0.0 },
+            gam1: !smooth && proraw.is_none() && s.process.process() >= Process::V5,
+            hl1: !smooth && info.raw && proraw.is_none() && s.process.process() >= Process::V5,
+            sep1: if !smooth && info.raw && proraw.is_none() && s.process.process() >= Process::V1007 { SEP1 } else { 0.0 },
             sh: if proraw.is_some() { 0.0 } else { tone_slider(s.light.shadows, SHADOWS_EASE, s.process.process()) },
             proraw,
             lr_hs,
@@ -1774,6 +1777,27 @@ mod tests {
             let r = out(c);
             assert!(r[0] < 0.995, "{ev}: {r:?}");
             assert!((r[1] / r[0] - c[1] / c[0]).abs() < 1e-3 && (r[2] / r[0] - c[2] / c[0]).abs() < 1e-3, "{ev}: {r:?}");
+        }
+    }
+
+    /// MODES: Smooth (`profile.highlights`; upstream's fit, with GAM1, HL1 and SEP1 off) never falls in any channel as
+    /// the light rises from grey to 6 EV over it, and ends at white.
+    #[test]
+    fn smooth_highlights_rise_to_white() {
+        let tone = ToneMap::rolloff_hdr(0.0, 0.0, 0.0, 1.0);
+        let luma = [0.2126, 0.7152, 0.0722];
+        const TO_709: [[f32; 3]; 3] = [[1.6605, -0.5876, -0.0728], [-0.1246, 1.1329, -0.0083], [-0.0182, -0.1006, 1.1187]];
+        // sky blue, sunset orange, LED red, magenta, deep blue (Rec.2020 ratios)
+        for c in [[0.35, 0.55, 1.0], [1.0, 0.45, 0.08], [1.0, 0.05, 0.03], [1.0, 0.08, 0.8], [0.05, 0.08, 1.0f32]] {
+            let k = 0.18 / luminance_2020(c);
+            let mut last = [0.0f32; 3];
+            for i in 0..=240 {
+                let d = luminance_tone(&tone, c.map(|v| v * k * (i as f32 * 0.025).exp2()), 1.0, false, false, 0.0);
+                let r = gamut_map_to(mul3(&TO_709, d), luma, 1.0).0;
+                assert!((0..3).all(|j| r[j] >= last[j] - 1e-5 && r[j] <= 1.0 + 1e-5), "{c:?} step {i}: {last:?} then {r:?}");
+                last = r;
+            }
+            assert!(last.iter().all(|&v| v > 0.97), "{c:?} ends at white: {last:?}");
         }
     }
 

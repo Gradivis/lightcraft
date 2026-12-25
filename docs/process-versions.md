@@ -145,6 +145,7 @@ extra field and retain their existing cached renders. No cache-version bump is n
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-25 | minor | V1007 (LightTable fork): saturated highlights past the peak keep their separation; V1 to V1006 unchanged |
+| 2026-12-25 | minor | MODES (LightTable fork): `profile.highlights` (`smooth`, `vivid_lights`; omitted when unset). A raw (not Apple ProRAW) on Smooth takes upstream's highlight and gamut fit (GAM1, HL1 and SEP1 off): a sun stays smooth. Vivid lights is V1007's fit as it was. Unset is Smooth from V1007 (never released without it) and the process's own rendering on V1 to V1006, unchanged to the byte. Update to Current Process stores `vivid_lights` on a photo from V5 to V1006 with no choice, so its highlight fit stays. No new process, no WGSL change: the GPU reads the same three flags. |
 | 2026-12-25 | minor | V1006 (LightTable fork): clipped highlights fall back to their own colour; V1 to V1005 keep the neutral guess |
 | 2026-12-11 | minor | V19 filters signed RAW shadow samples before clamping (#2598). V1 to V18 keep the earlier clamp. |
 | 2026-12-03 | minor | V18: Whites and the tone curves measured against Lightroom ([curve-stage.md](curve-stage.md)); V1 to V17 keep theirs |

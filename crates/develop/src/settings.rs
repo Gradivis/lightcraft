@@ -503,11 +503,39 @@ pub struct Profile {
     /// settings without it keep their JSON (and hash).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub standard_base: bool,
+    /// MODES (LightTable fork, temporary): the photo's highlight choice, for raws (not Apple ProRAW). Unset (omitted,
+    /// so settings without it keep their JSON and hash) is [`Highlights::Smooth`] from process V1007 and the process's
+    /// own rendering before it (V5 to V1006: [`Highlights::VividLights`]' fit, as they always rendered).
+    /// A value this build does not know (a later choice) reads as unset and never fails the settings.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "de_highlights")]
+    pub highlights: Option<Highlights>,
+}
+
+fn de_highlights<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Highlights>, D::Error> {
+    let v = <serde_json::Value as Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
+}
+
+/// MODES (LightTable fork, temporary): how a raw's colours past the display peak are fitted under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Highlights {
+    /// Upstream's fit: luminance kept, colour giving way to white (GAM1, HL1 and SEP1 off). A sun stays smooth.
+    Smooth,
+    /// GAM1, HL1 and (from V1007) SEP1: a saturated light keeps its colour past the peak (LED light trails).
+    VividLights,
+}
+
+impl Profile {
+    /// Whether these settings on process `p` take [`Highlights::Smooth`] (for a raw that is not Apple ProRAW).
+    pub fn smooth_highlights(&self, p: Process) -> bool {
+        self.highlights.map_or(p >= Process::V1007, |h| h == Highlights::Smooth)
+    }
 }
 
 impl Default for Profile {
     fn default() -> Self {
-        Self { id: "lc.color".into(), amount: 100.0, camera_local_tone: false, standard_base: false }
+        Self { id: "lc.color".into(), amount: 100.0, camera_local_tone: false, standard_base: false, highlights: None }
     }
 }
 
