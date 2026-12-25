@@ -67,6 +67,12 @@ impl CameraColourModel<'_> {
         lightcraft_raw::highlight::reconstruct_masked(img, self.wb, HIGHLIGHT_CLIP, clipped_white(&self.matrix), mask);
     }
 
+    /// [`Self::rebuild_highlights_masked`] (without a mask, [`Self::rebuild_highlights`]) for a photo on process V1006 or
+    /// later ([`lightcraft_develop::DevelopSettings::own_colour_highlights`]).
+    pub fn rebuild_highlights_own_colour(&self, img: &mut Rgb32f, mask: Option<&[u8]>) {
+        lightcraft_raw::highlight::reconstruct_own_colour(img, self.wb, HIGHLIGHT_CLIP, clipped_white(&self.matrix), mask);
+    }
+
     /// White balance, matrix, tables and baseline exposure, in place.
     pub fn apply(&self, img: &mut Rgb32f) {
         let (wb, m, gain) = (self.wb, self.matrix.to_f32(), self.gain);

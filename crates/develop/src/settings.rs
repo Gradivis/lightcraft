@@ -154,12 +154,16 @@ pub enum Process {
     /// profile's pooled curve's last knot) in the DNG's XMP (`LightTable:BaseAnchor`), which a DNG on V1005 or later
     /// anchors its base on. Renders exactly as V1004 otherwise. LightTable's fork (Neural Denoise colour, temporary).
     V1005,
+    /// V1005, with a raw's partly clipped highlights falling back to their own surface's colour just below the clip, as
+    /// far as their unclipped channels ask for it, instead of to neutral: a clipped blue sky no longer turns cyan
+    /// (`DevelopSettings::own_colour_highlights`). Changes the decode only. LightTable's fork (RIM1, temporary).
+    V1006,
 }
 
 impl Process {
     /// Every process, oldest first (`ProcessVersion(9)` names none and renders as V8; 11 and 12 name none and
     /// render as V10; 20 to 1000 name none and render as V19; 1002 is reserved, names none and renders as V1001).
-    pub const ALL: [Process; 20] = [
+    pub const ALL: [Process; 21] = [
         Process::V1,
         Process::V2,
         Process::V3,
@@ -180,8 +184,9 @@ impl Process {
         Process::V1003,
         Process::V1004,
         Process::V1005,
+        Process::V1006,
     ];
-    pub const LATEST: Process = Process::V1005;
+    pub const LATEST: Process = Process::V1006;
 
     pub const fn version(self) -> ProcessVersion {
         match self {
@@ -205,6 +210,7 @@ impl Process {
             Process::V1003 => ProcessVersion(1003),
             Process::V1004 => ProcessVersion(1004),
             Process::V1005 => ProcessVersion(1005),
+            Process::V1006 => ProcessVersion(1006),
         }
     }
 }

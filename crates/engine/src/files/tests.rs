@@ -2306,3 +2306,47 @@ fn raw_loaders_read_the_clock_through_web_time() {
         assert!(!src.contains("std::time::Instant"), "{file}: use web_time::Instant, std's panics on wasm32");
     }
 }
+
+/// RIM1 (LightTable fork, temporary): a sky paling from deep blue to the right, as a raw records it (green clips first,
+/// then blue, red never), decoded for a preview and at full size. On V1005 and before the clipped part's green is lifted
+/// far over the truth (the same sky at half the exposure, unclipped), so it turns cyan; on V1006 it stays near it.
+#[test]
+fn a_clipped_blue_sky_keeps_its_colour_from_v1006() {
+    use crate::media::RawDecode;
+    let (w, h) = (768usize, 96usize);
+    let wb = [2.0f32, 1.0, 1.0 / 0.7];
+    let shot = |gain: f32| {
+        let cfa = lightcraft_raw::Cfa::bayer("RGGB").unwrap();
+        let data = (0..w * h)
+            .map(|i| {
+                let t = (i % w) as f32 / (w - 1) as f32;
+                let c = cfa.color_at(i % w, i / w) as usize;
+                let v = [0.2 + 0.75 * t, 0.5 + 0.75 * t, 0.8 + 0.85 * t][c] * gain / wb[c];
+                (256.0 + v.min(1.0) * (16000.0 - 256.0)).round() as u16
+            })
+            .collect();
+        crate::tests_xmp::synthetic_dng_of(w, h, "RGGB", data, None, Default::default())
+    };
+    let (clipped, half) = (shot(1.0), shot(0.5));
+    for edge in [w / 4, 4096] {
+        let load = |bytes: &[u8], own_colour_highlights| {
+            load_bytes_decoded(bytes, edge, RawDecode { own_colour_highlights, ..Default::default() }).unwrap().0
+        };
+        let (truth, old, new) = (load(&half, false), load(&clipped, false), load(&clipped, true));
+        assert_eq!(truth.data, load(&half, true).data, "nothing clipped, nothing changed");
+        // how far red falls short of green, against the truth: what reads as cyan, over the brightest part (short of it
+        // the deep blue sky nearby is trusted, on every process)
+        let y = truth.height / 2;
+        let cyan = |img: &Rgb32f| {
+            (img.width * 7 / 8..img.width * 49 / 50)
+                .map(|x| {
+                    let (p, t) = (img.get(x, y), truth.get(x, y));
+                    (p[1] / p[0].max(1e-6)) / (t[1] / t[0].max(1e-6)) - 1.0
+                })
+                .fold(0.0f32, f32::max)
+        };
+        let (was, now) = (cyan(&old), cyan(&new));
+        assert!(was > 0.5, "edge {edge}: the old decode is only {was} too cyan, so this sky no longer shows the fault");
+        assert!(now < 0.1, "edge {edge}: {now} too cyan (was {was})");
+    }
+}

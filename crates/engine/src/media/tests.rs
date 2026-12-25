@@ -181,6 +181,7 @@ fn decoder_info_survives_render_jobs_cache_and_eviction() {
         outliers: false,
         lens: None,
         look_gen2: s.catalog.photo(id).unwrap().develop.camera_look_gen2(),
+        own_colour_highlights: s.catalog.photo(id).unwrap().develop.own_colour_highlights(),
         reduced: None,
     };
     job.info = SourceInfo::default(); // Header facts cannot override decoder facts.
@@ -280,6 +281,7 @@ fn old_relative_white_balance_on_a_kelvin_camera_keeps_its_look_and_learns_the_a
         outliers: false,
         lens: None,
         look_gen2: false,
+        own_colour_highlights: false,
         reduced: None,
     };
     let undo_before = s.undo.len();

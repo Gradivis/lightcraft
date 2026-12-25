@@ -50,6 +50,12 @@ impl DevelopSettings {
         self.process.process() >= Process::V1004
     }
 
+    /// RIM1 (LightTable fork, temporary): whether a raw's partly clipped highlights are rebuilt with their own colour
+    /// just below the clip where neutral can't be right (process V1006 on).
+    pub fn own_colour_highlights(&self) -> bool {
+        self.process.process() >= Process::V1006
+    }
+
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
     }

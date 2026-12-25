@@ -1398,6 +1398,7 @@ fn quit_warns_when_an_ordinary_render_outlasts_the_deadline() {
             outliers: false,
             lens: None,
             look_gen2: false,
+            own_colour_highlights: false,
             reduced: None,
         };
         app.renderer.request(Slot::Main, job, 1);

@@ -113,6 +113,9 @@ pub struct RawDecode<'a> {
     /// CP2 (LightTable fork, temporary): the camera look from the model's second-generation profile
     /// ([`DevelopSettings::camera_look_gen2`]).
     pub look_gen2: bool,
+    /// RIM1 (LightTable fork, temporary): clipped highlights rebuilt with their own colour
+    /// ([`DevelopSettings::own_colour_highlights`]).
+    pub own_colour_highlights: bool,
 }
 
 /// Decodes a file into a linear Rec.2020 image no larger than `max_edge` (set by the app), as the third argument says.
@@ -186,6 +189,8 @@ pub struct DecodedSource {
     pub lens: Option<lightcraft_develop::EmbeddedLens>,
     /// Decoded with the second-generation camera look (CP2, [`DevelopSettings::camera_look_gen2`]).
     pub look_gen2: bool,
+    /// Decoded with clipped highlights rebuilt with their own colour (RIM1, [`DevelopSettings::own_colour_highlights`]).
+    pub own_colour_highlights: bool,
     /// These pixels came from the photo's smart preview (an offline original), not from its file.
     /// A refresh must never rebuild a proxy from itself: that would stamp its older look as current.
     pub from_proxy: bool,
@@ -205,6 +210,7 @@ impl DecodedSource {
             outliers: false,
             lens: None,
             look_gen2: false,
+            own_colour_highlights: false,
             from_proxy: false,
             reduced: false,
         }
@@ -224,9 +230,12 @@ impl DecodedSource {
         self.outliers == outliers || self.from_proxy || !self.info.as_ref().is_some_and(|i| i.raw)
     }
 
-    /// [`Self::fits_outliers`] for the camera look's generation (CP2): a raw decode must match it.
-    pub fn fits_look(&self, look_gen2: bool) -> bool {
-        self.look_gen2 == look_gen2 || self.from_proxy || !self.info.as_ref().is_some_and(|i| i.raw)
+    /// [`Self::fits_outliers`] for what the process of `s` decides in a raw's decode (CP2's camera look, RIM1's
+    /// highlights): a raw decode must match it.
+    pub fn fits_process(&self, s: &DevelopSettings) -> bool {
+        (self.look_gen2, self.own_colour_highlights) == (s.camera_look_gen2(), s.own_colour_highlights())
+            || self.from_proxy
+            || !self.info.as_ref().is_some_and(|i| i.raw)
     }
 
     /// The picture to develop for a Denoise `amount` (0 to 1, see [`DevelopSettings::denoise_amount`]): the plain one,
@@ -339,6 +348,8 @@ pub enum SourceRef {
         lens: Option<Box<lightcraft_develop::EmbeddedLens>>,
         /// Develop a raw with the second-generation camera look (CP2, [`DevelopSettings::camera_look_gen2`]).
         look_gen2: bool,
+        /// Rebuild a raw's clipped highlights with their own colour (RIM1, [`DevelopSettings::own_colour_highlights`]).
+        own_colour_highlights: bool,
         /// A thumbnail's loader, used instead of `loader` (see [`ReducedLoader`]); `None` for every other job.
         reduced: Option<ReducedLoader>,
     },
@@ -366,12 +377,25 @@ impl SourceRef {
                 return Ok(DecodedSource { image: Arc::new(image), denoised: None, ..(**from).clone() });
             }
             SourceRef::Demo { scene, max_edge } => crate::demo::scene_pixels(scene, *max_edge)?,
-            SourceRef::File { path, max_edge, loader, fallback, denoise, camera_profile, outliers, lens, look_gen2, reduced } => {
+            SourceRef::File {
+                path,
+                max_edge,
+                loader,
+                fallback,
+                denoise,
+                camera_profile,
+                outliers,
+                lens,
+                look_gen2,
+                own_colour_highlights,
+                reduced,
+            } => {
                 let with = RawDecode {
                     dcp: camera_profile.as_ref().map(|(_, p)| p.as_ref()),
                     outliers: *outliers,
                     lens: lens.as_deref(),
                     look_gen2: *look_gen2,
+                    own_colour_highlights: *own_colour_highlights,
                 };
                 let made_lens = lens.as_deref().copied();
                 let made_with = camera_profile.as_ref().map(|(id, _)| id.clone());
@@ -382,6 +406,7 @@ impl SourceRef {
                         outliers: *outliers,
                         lens: made_lens,
                         look_gen2: *look_gen2,
+                        own_colour_highlights: *own_colour_highlights,
                         ..DecodedSource::new(Arc::new(image), Some(info))
                     }),
                     (None, Some(l)) => l(path, *max_edge, with).map(|(image, info)| DecodedSource {
@@ -389,6 +414,7 @@ impl SourceRef {
                         outliers: *outliers,
                         lens: made_lens,
                         look_gen2: *look_gen2,
+                        own_colour_highlights: *own_colour_highlights,
                         ..DecodedSource::new(Arc::new(image), Some(info))
                     }),
                     (None, None) => Err(format!("no decoder available for {path}")),
@@ -417,6 +443,7 @@ impl SourceRef {
                                     outliers: *outliers,
                                     lens: made_lens,
                                     look_gen2: *look_gen2,
+                                    own_colour_highlights: *own_colour_highlights,
                                     from_proxy: false,
                                     reduced: false,
                                 })
