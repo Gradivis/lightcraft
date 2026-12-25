@@ -957,7 +957,10 @@ fn gam1_bright_led_reds_keep_their_chroma_on_both() {
     }));
     let info = SourceInfo { raw: true, ..Default::default() };
     let req = RenderRequest::fit(320, 240);
-    let v5 = DevelopSettings::default();
+    // MODES: the latest process is Smooth unless the photo says Vivid lights; both must match on the GPU
+    let mut v5 = DevelopSettings::default();
+    check("smooth LED reds, latest", &src, &info, &v5, &req);
+    v5.profile.highlights = Some(lightcraft_develop::Highlights::VividLights);
     let v4 = DevelopSettings { process: Process::V4.version(), ..Default::default() };
     check("gam1 LED reds, latest", &src, &info, &v5, &req);
     check("gam1 LED reds, V4", &src, &info, &v4, &req);
@@ -987,6 +990,7 @@ fn hl1_curve_stage_scales_colours_above_white_on_both() {
     }));
     let info = SourceInfo { raw: true, ..Default::default() };
     let mut s = DevelopSettings::default();
+    s.profile.highlights = Some(lightcraft_develop::Highlights::VividLights);
     s.light.whites = -60.0;
     s.curve.lights = 30.0;
     check("hl1 curve stage", &src, &info, &s, &RenderRequest::fit(320, 240));

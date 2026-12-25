@@ -107,6 +107,10 @@ impl DevelopSettings {
         if let (Some(o), Ok(m)) = (v.as_object_mut(), serde_json::to_value(self.channel_mixer)) {
             o.entry("channel_mixer").or_insert(m);
         }
+        // MODES: an unset highlight choice is left out too: a copy from a photo without one must clear the target's
+        if let Some(profile) = v.get_mut("profile").and_then(Value::as_object_mut) {
+            profile.entry("highlights").or_insert(Value::Null);
+        }
         // (Convert Negative is omitted while it is off at its defaults, and its picks and
         // measurement while unset: state them, so a copy from a photo that isn't a negative switches
         // the conversion off, and one without picks clears the photo's own)
@@ -382,6 +386,30 @@ mod tests {
         raw.set_section_enabled("detail", true);
         raw.reset_section(Section::Detail);
         assert!(!raw.detail.nr_outliers && !raw.removes_hot_pixels());
+    }
+
+    /// MODES: `profile.highlights` is omitted when unset; unset is Smooth from V1007 and the process's own fit before
+    /// it; a stated choice holds on any process; a copy from a photo without one clears the target's.
+    #[test]
+    fn highlights_choice_is_stored_only_when_set() {
+        use crate::Highlights::{Smooth, VividLights};
+        let mut s = DevelopSettings::for_raw(5500.0, 10.0);
+        assert_eq!(s.profile.highlights, None, "new raws leave it unset: Smooth on the latest process");
+        assert!(s.to_json()["profile"].get("highlights").is_none());
+        assert!(s.profile.smooth_highlights(Process::V1007) && !s.profile.smooth_highlights(Process::V1006));
+        let vivid = s.merged(&serde_json::json!({"profile": {"highlights": "vivid_lights"}})).unwrap();
+        assert_eq!(vivid.profile.highlights, Some(VividLights));
+        assert_eq!(vivid.to_json()["profile"]["highlights"], "vivid_lights");
+        assert!(!vivid.profile.smooth_highlights(Process::V1007));
+        assert_eq!(DevelopSettings::from_json(&vivid.to_json()).unwrap(), vivid);
+        assert_eq!(vivid.merged(&s.to_json_for_merge()).unwrap().profile.highlights, None, "a copy from unset clears it");
+        s.profile.highlights = Some(Smooth);
+        assert!(s.profile.smooth_highlights(Process::V1006) && s.to_json()["profile"]["highlights"] == "smooth");
+        // a value this build does not know reads as unset and the rest of the document still loads
+        for unknown in [serde_json::json!("neon"), serde_json::json!(3), serde_json::json!({"a": 1})] {
+            let later = DevelopSettings::from_json(&serde_json::json!({"profile": {"highlights": unknown, "standard_base": true}})).unwrap();
+            assert!(later.profile.highlights.is_none() && later.profile.standard_base, "{unknown}");
+        }
     }
 
     /// CP2: a raw on process V1004 or later starts on the Adobe-like base with its own sharpening and some luminance noise
