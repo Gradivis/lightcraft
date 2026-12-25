@@ -24,6 +24,14 @@ pub fn reconstruct_with(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 
     n
 }
 
+/// [`reconstruct_masked`] (without a mask, [`reconstruct_with`]) falling back to the clipped surface's own colour.
+pub fn reconstruct_own_colour(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 3], mask: Option<&[u8]>) -> usize {
+    let mut craft = crate::bridge::take_craft_rgb32f(img);
+    let n = craft_develop::sensor::highlight::reconstruct_own_colour(&mut craft, wb, clip, white, mask);
+    crate::bridge::put_craft_rgb32f(img, craft);
+    n
+}
+
 pub fn reconstruct_masked(img: &mut Rgb32f, wb: [f32; 3], clip: f32, white: [f32; 3], mask: &[u8]) -> usize {
     let mut craft = crate::bridge::take_craft_rgb32f(img);
     let n = craft_develop::sensor::highlight::reconstruct_masked(&mut craft, wb, clip, white, mask);

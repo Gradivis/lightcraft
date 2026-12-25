@@ -358,3 +358,13 @@ fn v1005_anchors_a_dng_on_its_carried_point_and_otherwise_renders_as_v1004() {
     let with_raw = |s: &DevelopSettings| render(&src, &raw_anchor, s, &RenderRequest::fit(256, 256)).image.data;
     assert_eq!(render_with(&at(Process::V1005), anchor), with_raw(&at(Process::V1005)), "as a raw anchored there");
 }
+
+/// RIM1 (process V1006, LightTable fork) changes how a raw is decoded, nothing in the pipeline: the same settings render
+/// as on V1005.
+#[test]
+fn rim1_renders_as_v1005_in_the_pipeline() {
+    use lightcraft_develop::Process;
+    let src = scene(256);
+    let at = |p: Process| DevelopSettings { process: p.version(), ..DevelopSettings::for_raw(5200.0, 4.0) };
+    assert_eq!(render_at(&src, &at(Process::V1005), 256).data, render_at(&src, &at(Process::V1006), 256).data);
+}

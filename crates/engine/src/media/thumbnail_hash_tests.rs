@@ -393,6 +393,29 @@ fn hot_pixel_box_decodes_the_raw_again() {
     assert_eq!(*asked.lock().unwrap(), [false, true, false, false]);
 }
 
+/// RIM1 (LightTable fork, temporary): the process decides how a raw's clipped highlights are decoded, so a source decoded
+/// for V1005 is never shown for V1006, nor the other way round.
+#[test]
+fn a_process_update_decodes_the_raw_again() {
+    use lightcraft_develop::Process;
+    let mut s = session();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    s.media.file_loader = Some(Arc::new(move |_, _, with: crate::media::RawDecode<'_>| {
+        log.lock().unwrap().push(with.own_colour_highlights);
+        Ok((Rgb32f::new(8, 8), SourceInfo { raw: true, ..Default::default() }))
+    }));
+    for p in [Process::V1005, Process::V1005, Process::V1006, Process::V1006, Process::V1004] {
+        let mut d = (*s.catalog.photo(PhotoId(1)).unwrap().develop).clone();
+        d.process = p.version();
+        d.light.exposure += 0.1;
+        s.catalog.apply(Op::SetDevelop { id: PhotoId(1), settings: Arc::new(d), label: "process".into(), edited: None }).unwrap();
+        let r = s.thumb_job(PhotoId(1), 256).unwrap().run();
+        s.accept(&r);
+    }
+    assert_eq!(*asked.lock().unwrap(), [false, true, false], "decoded again only when the process changes the decode");
+}
+
 /// With the Detail section's eye off, Remove Hot Pixels contributes nothing either: the raw is decoded without it.
 #[test]
 fn detail_eye_off_decodes_the_raw_without_hot_pixel_removal() {

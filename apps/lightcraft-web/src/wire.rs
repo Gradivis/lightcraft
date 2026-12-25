@@ -153,8 +153,10 @@ impl WireJob {
     fn source_key(&self) -> String {
         match &self.origin {
             Source::File { path } => {
-                // (a profile chosen by hand is part of the decode: the camera look is fitted with it)
-                let chosen = format!("{:?}", self.chosen_lens());
+                // (a profile chosen by hand is part of the decode: the camera look is fitted with it; so is what the
+                // process decides in it, CP2's look and RIM1's highlights)
+                let process = (self.settings.camera_look_gen2(), self.settings.own_colour_highlights());
+                let chosen = format!("{:?}:{process:?}", self.chosen_lens());
                 format!(
                     "{}:{:?}:{}:{}:{chosen}:{path}",
                     self.cache_generation,
@@ -216,10 +218,10 @@ impl WorkerCore {
                     (Source::File { .. }, Some(bytes)) => {
                         let outliers = job.settings.removes_hot_pixels();
                         let lens = job.chosen_lens();
-                        let look_gen2 = job.settings.camera_look_gen2();
-                        let with = lightcraft_engine::media::RawDecode { dcp: None, outliers, lens: lens.as_ref(), look_gen2 };
+                        let (look_gen2, own_colour_highlights) = (job.settings.camera_look_gen2(), job.settings.own_colour_highlights());
+                        let with = lightcraft_engine::media::RawDecode { dcp: None, outliers, lens: lens.as_ref(), look_gen2, own_colour_highlights };
                         let (image, info) = lightcraft_engine::files::load_bytes_decoded(bytes, job.max_edge, with)?;
-                        DecodedSource { outliers, lens, look_gen2, ..DecodedSource::new(Arc::new(image), Some(info)) }
+                        DecodedSource { outliers, lens, look_gen2, own_colour_highlights, ..DecodedSource::new(Arc::new(image), Some(info)) }
                     }
                     (Source::File { path }, None) => return Err(format!("{path}: original not found in browser storage")),
                     (origin @ Source::Demo { .. }, _) => self.media.origin_ref(origin, job.max_edge).load_source()?,

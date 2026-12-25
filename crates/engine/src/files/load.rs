@@ -224,6 +224,7 @@ fn load_bytes_now(
             let mut stages = vec![("develop", t0.elapsed())];
             stages.push(("transform", t0.elapsed()));
             match (use_mask, &clip_mask) {
+                (masked, mask) if with.own_colour_highlights => colour.rebuild_highlights_own_colour(&mut img, mask.as_deref().filter(|_| masked)),
                 (true, Some(mask)) => colour.rebuild_highlights_masked(&mut img, mask),
                 _ => colour.rebuild_highlights(&mut img),
             }

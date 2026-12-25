@@ -690,6 +690,7 @@ pub fn load(path: &Path) -> Result<crate::media::DecodedSource, String> {
         outliers: false,
         lens: None,
         look_gen2: false,
+        own_colour_highlights: false,
         from_proxy: true,
         reduced: false,
     })
