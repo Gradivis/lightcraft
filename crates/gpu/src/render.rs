@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use lightcraft_develop::{BrushStroke, DevelopSettings};
+use lightcraft_develop::{DevelopSettings, MaskShape};
 use lightcraft_geom::Orientation;
 use lightcraft_pipeline::finish::{FinishParams, FinishParamsInput, MASK_TERMS, mask_terms};
 use lightcraft_pipeline::geometry::{Frame, SampleMode};
@@ -46,18 +46,18 @@ struct Entry {
     sampled: Arc<Buf>,
     lin: Option<(u64, Arc<Buf>)>,
     planes: Planes,
-    /// The planes of the brush parts the last finished render used.
+    /// The planes of the brush parts, and of the gradients under a warp, the last finished render used.
     brushes: Vec<Arc<BrushPlane>>,
 }
 
-/// The alpha plane of one brush part of a mask (after the part's invert, before it is combined), with
-/// everything it was drawn from. A brush without Auto Mask never reads the photo's pixels.
+/// The alpha plane of one part of a mask (after the part's invert, before it is combined), with
+/// everything it was drawn from: a part that never reads the photo's pixels ([`keeps_plane`]).
 struct BrushPlane {
-    /// The frame its strokes were placed in ([`Frame::for_mask`]).
+    /// The frame its shape was placed in ([`Frame::for_mask`]).
     frame: Frame,
     size: (usize, usize),
     invert: bool,
-    strokes: Vec<BrushStroke>,
+    shape: MaskShape,
     plane: Arc<Buf>,
 }
 
@@ -80,9 +80,9 @@ impl BrushPlanes {
         BrushPlanes { geo, had, room: BRUSH_PLANE_BYTES / (n * 4).max(1), ..Default::default() }
     }
 
-    /// The plane of this brush part if it was drawn before from exactly these inputs.
-    fn find(&mut self, frame: &Frame, size: (usize, usize), invert: bool, strokes: &[BrushStroke]) -> Option<Arc<Buf>> {
-        let same = |b: &&Arc<BrushPlane>| b.size == size && b.invert == invert && b.frame == *frame && b.strokes == strokes;
+    /// The plane of this part if it was drawn before from exactly these inputs.
+    fn find(&mut self, frame: &Frame, size: (usize, usize), invert: bool, shape: &MaskShape) -> Option<Arc<Buf>> {
+        let same = |b: &&Arc<BrushPlane>| b.size == size && b.invert == invert && b.frame == *frame && b.shape == *shape;
         let Some(hit) = self.keep.iter().chain(&self.had).find(same).cloned() else {
             self.drawn += 1;
             return None;
@@ -1755,18 +1755,21 @@ fn guided_cross(cx: &mut Cx<'_>, guide: &Buf, p: &Buf, w: usize, h: usize, sigma
     q
 }
 
-/// The strokes of a brush part that reads no pixels: one without an Auto Mask stroke.
-fn plain_brush(shape: &lightcraft_develop::MaskShape) -> Option<&Vec<BrushStroke>> {
+/// Whether the plane of a part with this shape is kept between renders: it reads no pixels, and drawing it is work
+/// worth saving. A brush without an Auto Mask stroke, and a gradient the CPU draws because of a lens or perspective
+/// warp (`warped`); one the kernel draws costs no more than keeping it.
+fn keeps_plane(shape: &MaskShape, warped: bool) -> bool {
     match shape {
-        lightcraft_develop::MaskShape::Brush { strokes } if !strokes.iter().any(|st| st.auto_mask) => Some(strokes),
-        _ => None,
+        MaskShape::Brush { strokes } => !strokes.iter().any(|st| st.auto_mask),
+        MaskShape::Linear { .. } | MaskShape::Radial { .. } => warped,
+        _ => false,
     }
 }
 
 /// Evaluate the masks (`lightcraft_pipeline::masks::evaluate`): their alpha planes (concatenated,
 /// followed by the blurred chromaticity when local Moiré / Noise need it) and their adjustment
-/// terms. Shapes without a kernel (Sky, Subject, …) run on the CPU. Brush parts without Auto Mask are
-/// taken from `brushes` when nothing they are drawn from changed; every other shape reads the photo.
+/// terms. Shapes without a kernel (Sky, Subject, …) run on the CPU. Parts that
+/// [`keeps_plane`] says are kept are taken from `brushes` when nothing they are drawn from changed.
 fn masks(
     cx: &mut Cx<'_>,
     lin: &Buf,
@@ -1775,7 +1778,7 @@ fn masks(
     host: &mut Host,
     brushes: &mut BrushPlanes,
 ) -> (Option<Buf>, Vec<[f32; MASK_TERMS]>) {
-    use lightcraft_develop::{MaskOp, MaskShape};
+    use lightcraft_develop::MaskOp;
     let s = &*plan.settings;
     let list: Vec<_> = lightcraft_pipeline::masks::evaluated(&s.masks, &plan.frame, plan.w, plan.h).collect();
     if list.is_empty() {
@@ -1810,12 +1813,12 @@ fn masks(
             };
             first = false;
             let k = [n as u32, 0, mi as u32, op];
-            let plain_brush = plain_brush(&comp.shape);
-            if let Some(b) = plain_brush.and_then(|strokes| brushes.find(frame, (w, h), comp.invert, strokes)) {
+            let keeps = keeps_plane(&comp.shape, warped);
+            if keeps && let Some(b) = brushes.find(frame, (w, h), comp.invert, &comp.shape) {
                 cx.run("combine", &k, &[None, None, None, Some(&b), Some(&alpha)], groups1(n));
                 continue;
             }
-            let keep = plain_brush.filter(|_| brushes.room > 0);
+            let keep = keeps && brushes.room > 0;
             let mut p = vec![w as u32, h as u32, 0, comp.invert as u32];
             p.extend_from_slice(&aff);
             let f32s = |v: &[f64]| v.iter().map(|x| (*x as f32).to_bits()).collect::<Vec<u32>>();
@@ -1908,7 +1911,7 @@ fn masks(
                     p[2] = k;
                     let aux = (!aux.is_empty()).then(|| cx.gpu.upload(&aux));
                     // (a plane that is kept needs a buffer of its own)
-                    let own = keep.map(|_| cx.gpu.buffer(n));
+                    let own = keep.then(|| cx.gpu.buffer(n));
                     let to = own.as_ref().unwrap_or(&comp_plane);
                     cx.run("shape", &p, &[Some(lin), Some(&prep.log_l), aux.as_ref(), Some(to), Some(&alpha)], groups2(w, h, [16, 16]));
                     own
@@ -1927,8 +1930,8 @@ fn masks(
             let plane = plane.map(Arc::new);
             let cbuf = plane.as_deref().unwrap_or(&comp_plane);
             cx.run("combine", &k, &[None, None, None, Some(cbuf), Some(&alpha)], groups1(n));
-            if let (Some(strokes), Some(plane)) = (keep, plane) {
-                brushes.add(Arc::new(BrushPlane { frame: frame.clone(), size: (w, h), invert: comp.invert, strokes: strokes.clone(), plane }));
+            if keep && let Some(plane) = plane {
+                brushes.add(Arc::new(BrushPlane { frame: frame.clone(), size: (w, h), invert: comp.invert, shape: comp.shape.clone(), plane }));
             }
         }
         if m.refine > 0.0 {

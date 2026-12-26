@@ -443,3 +443,132 @@ fn kept_planes_are_counted_and_bounded() {
     assert_eq!(many - none, reused * plane);
     assert_eq!(held(60).0, many, "more parts hold no more");
 }
+
+/// A linear and a radial gradient on a photo with its lens corrected: the CPU draws both.
+fn gradients() -> DevelopSettings {
+    let linear = MaskShape::Linear { start: Point::new(0.1, 0.2), end: Point::new(0.7, 0.9) };
+    let radial = MaskShape::Radial { center: Point::new(0.6, 0.4), rx: 0.25, ry: 0.15, angle: 20.0, feather: 60.0, invert: false };
+    let mut s = DevelopSettings {
+        masks: vec![mask(1, 1.5, vec![part(MaskOp::Add, linear)]), mask(2, -1.5, vec![part(MaskOp::Add, radial)])],
+        ..Default::default()
+    };
+    s.optics.distortion = 30.0;
+    s
+}
+
+#[test]
+fn a_gradient_under_a_warp_is_drawn_again_only_when_it_or_the_frame_changed() {
+    if !gpu() {
+        return;
+    }
+    let view = View::new(&scene(1));
+    let base = gradients();
+    let first = view.step("first render", &base, &fit(), (2, 0));
+    let kept: [(&str, fn(&mut DevelopSettings)); 5] = [
+        ("exposure", |s| s.light.exposure += 0.4),
+        ("contrast", |s| s.light.contrast = 30.0),
+        ("noise reduction", |s| s.detail.nr_luminance = 40.0),
+        ("a mask's own exposure", |s| s.masks[0].adjust.exposure = -0.5),
+        ("a mask's amount", |s| s.masks[1].adjust.amount = 40.0),
+    ];
+    for (what, edit) in kept {
+        let mut s = base.clone();
+        edit(&mut s);
+        assert!(view.step(what, &s, &fit(), (0, 2)) != first, "{what} shows");
+    }
+
+    // its own shape: that gradient only
+    let shapes: [(&str, fn(&mut DevelopSettings)); 8] = [
+        ("start", |s| {
+            if let MaskShape::Linear { start, .. } = &mut s.masks[0].components[0].shape {
+                start.x += 0.1
+            }
+        }),
+        ("end", |s| {
+            if let MaskShape::Linear { end, .. } = &mut s.masks[0].components[0].shape {
+                end.y -= 0.2
+            }
+        }),
+        ("centre", |s| {
+            if let MaskShape::Radial { center, .. } = &mut s.masks[1].components[0].shape {
+                center.x -= 0.1
+            }
+        }),
+        ("radius", |s| {
+            if let MaskShape::Radial { rx, .. } = &mut s.masks[1].components[0].shape {
+                *rx *= 1.5
+            }
+        }),
+        ("angle", |s| {
+            if let MaskShape::Radial { angle, .. } = &mut s.masks[1].components[0].shape {
+                *angle = 70.0
+            }
+        }),
+        ("feather", |s| {
+            if let MaskShape::Radial { feather, .. } = &mut s.masks[1].components[0].shape {
+                *feather = 10.0
+            }
+        }),
+        ("inside out", |s| {
+            if let MaskShape::Radial { invert, .. } = &mut s.masks[1].components[0].shape {
+                *invert = true
+            }
+        }),
+        ("part inverted", |s| s.masks[0].components[0].invert = true),
+    ];
+    for (what, edit) in shapes {
+        view.draw("settle", &base, &fit());
+        let mut s = base.clone();
+        edit(&mut s);
+        assert!(view.step(what, &s, &fit(), (1, 1)) != first, "{what} shows");
+        assert!(view.step(&format!("{what}, undone"), &base, &fit(), (1, 1)) == first);
+    }
+
+    // the frame: both
+    let frames: [(&str, fn(&mut DevelopSettings)); 6] = [
+        ("more lens distortion", |s| s.optics.distortion = 45.0),
+        ("perspective", |s| s.geometry.vertical = 20.0),
+        ("crop", |s| s.crop.geometry.rect = Rect::new(0.1, 0.15, 0.8, 0.9)),
+        ("straighten", |s| s.crop.geometry.angle = 5.0),
+        ("quarter turn", |s| s.orientation = Orientation::Rotate90),
+        ("flip", |s| s.crop.flip_h = true),
+    ];
+    for (what, edit) in frames {
+        let mut s = base.clone();
+        edit(&mut s);
+        assert!(view.step(what, &s, &fit(), (2, 0)) != first, "{what} shows");
+        view.step(&format!("{what}, Exposure"), &brighter(&s), &fit(), (0, 2));
+        assert!(view.step(&format!("{what}, undone"), &base, &fit(), (0, 2)) == first);
+    }
+    view.step("a smaller size", &base, &RenderRequest::fit(500, 500), (2, 0));
+    let window = RenderRequest { window: Some(PixelWindow { x: 300, y: 200, w: 320, h: 240 }), ..RenderRequest::fit(1200, 1200) };
+    view.step("a window", &base, &window, (2, 0));
+    view.step("the window, Exposure", &brighter(&base), &window, (0, 2));
+
+    // without a warp the kernel draws them: nothing is kept
+    let mut plain = base.clone();
+    plain.optics.distortion = 0.0;
+    view.step("no correction", &plain, &fit(), (0, 0));
+}
+
+/// `cargo test --release -p lightcraft-gpu --test it bench_gradients -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_gradients() {
+    if !gpu() {
+        return;
+    }
+    let src = Arc::new(lightcraft_scenes::demo_library()[1].render(6000, 4000));
+    let stages = StageCache::default();
+    let (mut s, req) = (gradients(), RenderRequest::fit(2560, 1600));
+    let mut draw = |i: usize| {
+        s.light.exposure = 0.05 * i as f64;
+        let t = std::time::Instant::now();
+        lightcraft_gpu::try_render(&src, &info(), &s, &req, Some(&stages)).expect("gpu render");
+        t.elapsed().as_secs_f64() * 1e3
+    };
+    draw(0);
+    let mut ms: Vec<f64> = (1..=16).map(&mut draw).collect();
+    ms.sort_by(f64::total_cmp);
+    eprintln!("Exposure drag, two gradients under a lens correction, 2560 px: min {:.1} ms, median {:.1} ms", ms[0], ms[8]);
+}
