@@ -713,11 +713,11 @@ fn sun1_leaves_everything_else_as_v1007() {
     assert_eq!(low_sun_columns(Process::V1008, Some(1.0), &vivid), low_sun_columns(Process::V1007, None, &vivid), "Vivid lights");
 }
 
-/// SUN1 judges by the weakest channel, not by brightness: a warm glow as bright as the clip level, its blue still
-/// recorded, renders as V1007 does.
+/// SUN1 judges by the weakest channel, not by brightness: a warm glow as bright as the clip level, its blue well
+/// under the level, renders as V1007 does.
 #[test]
 fn sun1_leaves_a_bright_glow_its_colour() {
-    let warm = [1.45f32, 0.88, 0.38];
+    let warm = [1.45f32, 0.92, 0.2];
     let k = lightcraft_color::luminance_2020(warm);
     let glow = Rgb32f::filled(64, 64, warm.map(|v| v / k));
     let info = SourceInfo { raw: true, clip_level: Some(1.0), ..Default::default() };

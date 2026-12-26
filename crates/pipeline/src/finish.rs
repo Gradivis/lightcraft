@@ -1022,9 +1022,9 @@ fn adjust_scene_pixel(p: &Prepared, fp: &FinishParams, index: usize, raw: [f32; 
 /// weakest channel is when the pixel starts to be lifted to white, and where it is lifted fully. A clipped sun's true
 /// brightness is not known, so darkening the photo must not turn it into a light grey surface; read before exposure, the
 /// lift holds at any Exposure and Highlights. The weakest channel, not the brightness: the glow round a sun and thin cloud
-/// are as bright as the sun with one channel still recorded, and keep their colour. Full just under the level, so noise
-/// and resampling don't show.
-pub const SUN_RAMP_EV: (f32, f32) = (-0.4, -0.05);
+/// are as bright as the sun with one channel still recorded, and keep most of their colour. A wide
+/// ramp, so the sun melts into its glow without an edge (chosen by eye over -0.4 and -1 EV).
+pub const SUN_RAMP_EV: (f32, f32) = (-2.0, 0.0);
 
 /// SUN1: how far a scene pixel (before exposure) is lifted to white, 0 to 1. `clip`: a fully clipped pixel there.
 #[inline]
