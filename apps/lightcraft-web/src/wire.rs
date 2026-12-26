@@ -613,6 +613,7 @@ mod tests {
             as_shot_tint: 0.0,
             lens: None,
             native_long: None,
+            native_size: None,
             settings: Arc::new(DevelopSettings::default()),
             max_w: 32,
             max_h: 32,

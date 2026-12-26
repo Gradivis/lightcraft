@@ -254,9 +254,16 @@ pub fn reach_px(s: &DevelopSettings, limit: usize, px_per_long: f64) -> f32 {
 
 /// `win` (a window of the `full_w × full_h` output) grown by the blur's reach, so a zoomed view
 /// blurs its edges with the pixels around them, as the whole render does (the render is cut back
-/// to `win`, see [`crate::Plan::keep`]).
-pub fn window_for_reads(s: &DevelopSettings, full_w: usize, full_h: usize, px_per_long: f64, win: crate::PixelWindow) -> crate::PixelWindow {
-    let r = reach_px(s, masks::cap_for(full_w, full_h), px_per_long);
+/// to `win`, see [`crate::Plan::keep`]). `limit`: [`masks::max_masks`] of that output.
+pub fn window_for_reads(
+    s: &DevelopSettings,
+    limit: usize,
+    full_w: usize,
+    full_h: usize,
+    px_per_long: f64,
+    win: crate::PixelWindow,
+) -> crate::PixelWindow {
+    let r = reach_px(s, limit, px_per_long);
     if r <= 0.0 {
         return win;
     }
@@ -1422,7 +1429,7 @@ mod tests {
         };
         assert!(renders(&s, limit) && !key(&s, limit).is_empty());
         assert!(render(&s) != img);
-        assert_ne!(window_for_reads(&s, fw, fh, 160.0, win), win);
+        assert_ne!(window_for_reads(&s, limit, fw, fh, 160.0, win), win);
 
         // A visible mask consumes the slot even when it only adjusts exposure.
         let mut first = centre_mask(2, 0.2);
@@ -1430,7 +1437,7 @@ mod tests {
         s.masks.insert(2, first);
         assert!(!renders(&s, limit) && key(&s, limit).is_empty());
         assert!(render(&s) == img, "an over-budget mask blurred the image");
-        assert_eq!(window_for_reads(&s, fw, fh, 160.0, win), win);
+        assert_eq!(window_for_reads(&s, limit, fw, fh, 160.0, win), win);
     }
 
     /// A mask with Lens Blur blurs what it selects and nothing else; hidden, it blurs nothing.
