@@ -646,3 +646,103 @@ fn diagnostic_overlays_in_a_window_match_the_full_render() {
     hdr.light.exposure = 1.5;
     check_overlay("hdr range", &hdr, Overlay::HdrRange, MID, 1, 0.1);
 }
+
+/// The noise a window is filtered with belongs to its frame: every window gets the same bits as a render that keeps
+/// nothing, from one measurement, until something the measurement reads changes.
+#[test]
+fn the_noise_of_a_frame_is_measured_once_for_all_its_windows() {
+    use crate::{NoiseMemo, black_noise, colour_noise, nrc_joint, plan};
+    use lightcraft_develop::{Process, Spot, WbMode};
+    use lightcraft_geom::Point;
+    use std::sync::Arc;
+    let bits = |n: Option<nrc_joint::JointNoise>| n.map(|n| format!("{n:?}"));
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let mut base = DevelopSettings { process: Process::LATEST.version(), ..Default::default() };
+    base.detail.nr_color = 25.0;
+    base.detail.nr_luminance = 20.0;
+    base.spots.push(Spot { points: vec![Point::new(0.4, 0.4)], source_offset: Some(Point::new(0.1, 0.0)), ..Default::default() });
+
+    // what the measurement leaves out…
+    let kept: [(&str, fn(&mut DevelopSettings)); 6] = [
+        ("exposure", |s| s.light.exposure = 1.0),
+        ("colour NR", |s| s.detail.nr_color = 60.0),
+        ("sharpening", |s| s.detail.sharpen_amount = 90.0),
+        ("defringe", |s| s.optics.defringe_purple_amount = 5.0),
+        ("a spot moved", |s| s.spots[0].points[0].x = 0.6),
+        ("lens blur", |s| (s.lens_blur.enabled, s.lens_blur.amount) = (true, 40.0)),
+    ];
+    // …and what it reads: how many of the two measurements each change repeats
+    let measured: [(&str, u64, fn(&mut DevelopSettings)); 12] = [
+        ("luminance NR", 1, |s| s.detail.nr_luminance = 70.0),
+        ("luminance NR detail", 1, |s| s.detail.nr_detail = 10.0),
+        ("luminance NR contrast", 1, |s| s.detail.nr_contrast = 80.0),
+        ("white balance", 2, |s| (s.wb.mode, s.wb.temp) = (WbMode::Custom, 4200.0)),
+        ("tint", 2, |s| (s.wb.mode, s.wb.tint) = (WbMode::Custom, 40.0)),
+        ("crop", 2, |s| s.crop.geometry.rect = Rect::new(0.3, 0.1, 0.95, 0.9)),
+        ("straighten", 2, |s| s.crop.geometry.angle = 4.0),
+        ("quarter turn", 2, |s| s.orientation = Orientation::Rotate90),
+        ("flip", 2, |s| s.crop.flip_h = true),
+        ("lens distortion", 2, |s| s.optics.distortion = 40.0),
+        ("perspective", 2, |s| s.geometry.vertical = 25.0),
+        ("negative", 2, |s| s.negative.enabled = true),
+    ];
+    // a frame that is one tile, and one measured on a grid of them
+    for (w, h) in [(1200, 800), (1900, 1300)] {
+        let src = Arc::new(crate::tests::colour_noise_scene(w, h, w * 2 / 3));
+        let memo = NoiseMemo::default();
+        let windows = [(0, 0), (w / 3, h / 4), (w - 150, h - 120)].map(|(x, y)| PixelWindow { x, y, w: 150, h: 120 });
+        let mut seen = Vec::new();
+        // the measurements made for all windows of `s`, each checked against a render without a memo
+        let mut steps = |what: &str, s: &DevelopSettings| {
+            let before = memo.measured();
+            let mut values: Vec<_> = Vec::new();
+            for win in windows {
+                let p = plan(&src, &info, s, &RenderRequest { window: Some(win), ..RenderRequest::fit(w, h) });
+                assert!(p.w < w && p.h < h, "{what}: a window of the frame");
+                let (colour, black) = (colour_noise(&src, &info, &p), black_noise(&src, &info, &p));
+                assert!(colour.is_some() && black.is_some(), "{what}: measured");
+                assert_eq!(bits(memo.colour_noise(&src, &info, &p)), bits(colour), "{what}: colour noise at {win:?}");
+                assert_eq!(memo.black_noise(&src, &info, &p).map(f32::to_bits), black.map(f32::to_bits), "{what}: noise at black at {win:?}");
+                values.push((bits(colour), black.map(f32::to_bits)));
+            }
+            assert!(values.iter().all(|v| *v == values[0]), "{what}: every window of a frame has the same noise");
+            seen.push(values.swap_remove(0));
+            memo.measured() - before
+        };
+        assert_eq!(steps("first", &base), 2);
+        for (what, edit) in kept {
+            let mut s = base.clone();
+            edit(&mut s);
+            assert_eq!(steps(what, &s), 0, "{what} is not measured again at {w} x {h}");
+        }
+        for (what, n, edit) in measured {
+            let mut s = base.clone();
+            edit(&mut s);
+            assert_eq!(steps(what, &s), n, "{what} is measured again at {w} x {h}");
+        }
+        assert!(seen.iter().skip(1 + kept.len()).all(|v| *v != seen[0]), "every change that is measured again changes the noise: {seen:#?}");
+        // another photo of the same size and settings
+        let other = Arc::new(crate::tests::colour_noise_scene(w, h, w / 3));
+        let p = plan(&other, &info, &base, &RenderRequest { window: Some(windows[0]), ..RenderRequest::fit(w, h) });
+        assert_eq!(bits(memo.colour_noise(&other, &info, &p)), bits(colour_noise(&other, &info, &p)), "another photo");
+    }
+}
+
+/// A small frame rendered whole measures its own image, also after a window of it left the frame's noise with the view;
+/// and what a view keeps never changes a picture.
+#[test]
+fn a_kept_noise_measurement_changes_no_render() {
+    let (w, h) = (420, 280);
+    let src = std::sync::Arc::new(crate::tests::colour_noise_scene(w, h, w * 2 / 3));
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    s.detail.nr_color = 50.0;
+    s.light.exposure = 1.5;
+    let cache = crate::StageCache::default();
+    let whole = RenderRequest::fit(w, h);
+    let at = |x, y| RenderRequest { window: Some(PixelWindow { x, y, w: 150, h: 120 }), ..whole };
+    for req in [at(0, 0), whole, at(200, 100), at(0, 0), whole] {
+        assert!(crate::render_cached(&src, &info, &s, &req, &cache).image == render(&src, &info, &s, &req).image, "{:?}", req.window);
+    }
+    assert_eq!(cache.noise.measured(), 1);
+}

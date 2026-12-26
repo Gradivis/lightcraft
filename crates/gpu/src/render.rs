@@ -11,7 +11,7 @@ use lightcraft_pipeline::finish::{FinishParams, FinishParamsInput, MASK_TERMS, m
 use lightcraft_pipeline::geometry::{Frame, SampleMode};
 use lightcraft_pipeline::local::plane_at;
 use lightcraft_pipeline::nrc_joint::JointNoise;
-use lightcraft_pipeline::{Plan, RenderRequest, Rendered, SourceInfo, local};
+use lightcraft_pipeline::{NoiseMemo, Plan, RenderRequest, Rendered, SourceInfo, local};
 use lightcraft_raster::resample::Filter;
 use lightcraft_raster::{Histogram, Plane, Rgb32f, Rgba8};
 
@@ -28,6 +28,8 @@ pub struct GpuStages {
     /// Brush parts drawn, and taken from the planes kept, by this view's renders (see [`BrushPlanes`]).
     brushes_drawn: AtomicU64,
     brushes_reused: AtomicU64,
+    /// The noise of the frames this view shows windows of.
+    pub(crate) noise: NoiseMemo,
 }
 
 const CAPACITY: usize = 2;
@@ -43,10 +45,6 @@ struct Entry {
     geo: u64,
     sampled: Arc<Buf>,
     lin: Option<(u64, Arc<Buf>)>,
-    /// The joint colour NR's noise model of the whole frame, keyed by `Plan::noise_key`.
-    colour_noise: Option<(u64, JointNoise)>,
-    /// The noise at black the signed spot heal works in (`lightcraft_pipeline::black_noise`), keyed by `Plan::noise_key` too.
-    black_noise: Option<(u64, Option<f32>)>,
     planes: Planes,
     /// The planes of the brush parts the last finished render used.
     brushes: Vec<Arc<BrushPlane>>,
@@ -209,6 +207,7 @@ impl GpuStages {
     pub fn clear(&self) {
         self.lock().clear();
         *self.source.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.noise.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -903,16 +902,14 @@ pub fn render(
     lap("sample", &mut t, &mut cx);
 
     // 2. white balance, defringe, spots, noise reduction
-    let mut colour_noise = cached.as_ref().and_then(|e| e.colour_noise).filter(|(k, _)| *k == plan.noise_key);
-    let mut black_noise = cached.as_ref().and_then(|e| e.black_noise).filter(|(k, _)| *k == plan.noise_key);
     let lin = match cached.as_ref().and_then(|e| e.lin.clone()).filter(|(k, _)| *k == plan.lin_key) {
         Some((_, b)) => b,
         None => {
-            if colour_noise.is_none() {
-                colour_noise = lightcraft_pipeline::colour_noise(src, info, &plan).map(|n| (plan.noise_key, n));
-            }
-            let (_, black) = *black_noise.get_or_insert_with(|| (plan.noise_key, lightcraft_pipeline::black_noise(src, info, &plan)));
-            Arc::new(linear(&mut cx, &sampled, info, &plan, &mut host, colour_noise.as_ref().map(|c| &c.1), black))
+            let (colour, black) = match stages {
+                Some(c) => (c.noise.colour_noise(src, info, &plan), c.noise.black_noise(src, info, &plan)),
+                None => (lightcraft_pipeline::colour_noise(src, info, &plan), lightcraft_pipeline::black_noise(src, info, &plan)),
+            };
+            Arc::new(linear(&mut cx, &sampled, info, &plan, &mut host, colour.as_ref(), black))
         }
     };
     lap("wb/nr", &mut t, &mut cx);
@@ -934,8 +931,6 @@ pub fn render(
             geo: plan.geo,
             sampled,
             lin: Some((plan.lin_key, lin.clone())),
-            colour_noise,
-            black_noise,
             planes,
             brushes: brushes.had.clone(),
         });

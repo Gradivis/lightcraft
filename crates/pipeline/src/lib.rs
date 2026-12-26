@@ -50,6 +50,7 @@ pub mod lut;
 pub mod mask_space;
 pub mod masks;
 pub mod negative;
+mod noise_memo;
 pub mod nrc_joint;
 pub mod optics;
 pub mod output;
@@ -65,6 +66,7 @@ pub mod visualize;
 
 pub use curve::{PARAM_AMOUNTS, PARAM_LUT, ParametricCurve};
 pub use curve_stage::ParametricGraph;
+pub use noise_memo::NoiseMemo;
 pub use output::{DeepImage, DeepSamples, DisplaySpace, OutputDepth, OutputSpace, OutputTrc, Proof, ProofLut, proof_profile, register_proof_profile};
 pub use visualize::{MaskView, Overlay};
 
@@ -400,11 +402,13 @@ pub struct StageCache {
     /// picture): held here so the view's renders keep finding their stages; counted by
     /// [`Self::bytes`], dropped by [`Self::clear`].
     kept: Mutex<Option<Arc<Rgb32f>>>,
+    /// The noise of the frames this view shows windows of.
+    noise: NoiseMemo,
 }
 
 impl Default for StageCache {
     fn default() -> Self {
-        StageCache { entries: Mutex::new(Vec::new()), capacity: 2, ext: Mutex::new(None), kept: Mutex::new(None) }
+        StageCache { entries: Mutex::new(Vec::new()), capacity: 2, ext: Mutex::new(None), kept: Mutex::new(None), noise: NoiseMemo::default() }
     }
 }
 
@@ -414,6 +418,7 @@ impl StageCache {
         self.lock().clear();
         *self.ext.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.kept.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.noise.clear();
     }
 
     /// Keep `source` alive with this view (replacing the one kept before), or keep none. For a
@@ -508,10 +513,6 @@ struct CacheEntry {
     geo: u64,
     sampled: Arc<Rgb32f>,
     lin: Option<(u64, Arc<Rgb32f>)>,
-    /// The joint colour NR's noise model of the whole frame ([`colour_noise`]), keyed by [`Plan::noise_key`].
-    colour_noise: Option<(u64, nrc_joint::JointNoise)>,
-    /// The noise at black the signed spot heal works in ([`black_noise`]), keyed by [`Plan::noise_key`] too.
-    black_noise: Option<(u64, Option<f32>)>,
     planes: local::Planes,
 }
 
@@ -546,9 +547,13 @@ pub struct Plan<'a> {
     /// [`Self::lin_key`] without the noise-reduction settings: draft renders reuse the smooth
     /// planes of an image that differs from this one only in its noise reduction.
     pub pre_nr_key: u64,
-    /// Key of the whole frame's noise model for the joint colour NR ([`colour_noise`]): what it is
-    /// measured after (everything before the colour NR), not the colour NR's own settings.
+    /// Key of the whole frame's noise model for the joint colour NR ([`colour_noise`]): everything it is
+    /// measured on and after, which is the same for every window of the frame. Not what the measurement
+    /// leaves out (retouching, defringe, the colour NR's own settings).
     pub noise_key: u64,
+    /// Key of the whole frame's noise at black ([`black_noise`]): [`Self::noise_key`] without the
+    /// luminance NR, which it is measured before.
+    pub black_key: u64,
     /// Red eye / pet eye corrections with their detected pupils, in output pixels.
     pub eyes: Vec<redeye::EyeK>,
     /// The whole frame's dehaze airlight, for a windowed render (which can't see the whole frame).
@@ -698,7 +703,20 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         local::joint_colour_nr(s),
     ));
     let lens_subject = lens_blur::subject_estimate(src, s, info.mattes.as_deref()).map(Arc::new);
-    let noise_key = hash_of((pre_nr_key, [d.nr_luminance, d.nr_detail, d.nr_contrast].map(f64::to_bits), detail_scale.to_bits()));
+    let black_key = hash_of((
+        // the whole frame, whichever window of it this is
+        format!("{full:?}"),
+        // Convert Negative, the local tone mapping and the white balance come before the measurement
+        negative::enabled(s).then(|| format!("{:?}", s.negative)),
+        local_tone::enabled(info, s),
+        local::wb_matrix_for(info, s).map(|m| m.map(|row| row.map(f32::to_bits))),
+        signed_nr,
+    ));
+    let noise_key = hash_of((
+        black_key,
+        local::nr_params(s, detail_scale).0.map(|n| [n.sigma, n.eps, n.k].map(f32::to_bits)),
+        local::nr_contrast_weight(s).to_bits(),
+    ));
     Plan {
         settings,
         frame,
@@ -713,6 +731,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         lin_key,
         pre_nr_key,
         noise_key,
+        black_key,
         eyes,
         fixed_air,
         keep,
@@ -725,21 +744,26 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     }
 }
 
+/// Whether [`colour_noise`] measures anything for this plan.
+fn measures_colour_noise(p: &Plan<'_>) -> bool {
+    let (_, fw, fh) = p.full;
+    local::joint_colour_nr(&p.settings)
+        && local::nrc_params(&p.settings, p.detail_scale).is_some()
+        && ((p.w, p.h) != (fw, fh) || nrc_joint::tiles(fw, fh).len() > 1)
+}
+
 /// The joint colour NR's noise model of the whole frame, measured on fixed tiles of it
 /// ([`nrc_joint::tiles`]) so that every window of it is filtered alike. The tiles are resampled,
 /// tone-mapped, white-balanced and luminance-denoised like the frame; the retouching and defringing
 /// are left out. `None` when the joint colour NR is off, or when the render is the whole frame and
 /// that is a single tile: the noise is then measured on the image itself, as the CPU and the GPU do.
 pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc_joint::JointNoise> {
-    let s = &*p.settings;
-    if !local::joint_colour_nr(s) || local::nrc_params(s, p.detail_scale).is_none() {
+    if !measures_colour_noise(p) {
         return None;
     }
+    let s = &*p.settings;
     let (full, fw, fh) = &p.full;
     let windows = nrc_joint::tiles(*fw, *fh);
-    if (p.w, p.h) == (*fw, *fh) && windows.len() == 1 {
-        return None;
-    }
     let t = profiling().then(std::time::Instant::now);
     let (lum, _) = local::nr_params(s, p.detail_scale);
     // the source oriented and prefiltered once for all tiles
@@ -777,6 +801,11 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
     Some(noise)
 }
 
+/// Whether [`black_noise`] measures anything for this plan.
+fn measures_black_noise(p: &Plan<'_>) -> bool {
+    p.signed_nr && !p.settings.spots.is_empty()
+}
+
 /// The noise at black of the whole frame before noise reduction, linear: the scale of the signed log
 /// the spot heal works in under process V19 ([`Plan::signed_nr`], [`spots::apply_signed`]). Measured
 /// like [`colour_noise`], on the same fixed tiles of the frame (resampled, tone-mapped and
@@ -788,10 +817,10 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
 /// intercept and no slope this is that intercept's deviation. `None` unless the plan keeps signed
 /// samples and has spots, and when no tile gave samples to measure.
 pub fn black_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<f32> {
-    let s = &*p.settings;
-    if !p.signed_nr || s.spots.is_empty() {
+    if !measures_black_noise(p) {
         return None;
     }
+    let s = &*p.settings;
     let (full, fw, fh) = &p.full;
     let windows = nrc_joint::tiles(*fw, *fh);
     let sampled = full.sample_windows(src, *fw, *fh, &windows);
@@ -978,19 +1007,17 @@ fn prepare_cpu(
     };
     lap("sample", t);
 
-    let mut colour_noise = cached.as_ref().and_then(|e| e.colour_noise).filter(|(k, _)| *k == plan.noise_key);
-    let mut black = cached.as_ref().and_then(|e| e.black_noise).filter(|(k, _)| *k == plan.noise_key);
     let lin = match cached.as_ref().and_then(|e| e.lin.clone()).filter(|(k, _)| *k == lin_key) {
         Some((_, img)) => img,
         None => {
             // Without a cache the resampled buffer is ours: work on it in place.
             let mut img = if shared.is_some() { (*sampled).clone() } else { Arc::unwrap_or_clone(sampled.clone()) };
-            let (_, b) = *black.get_or_insert_with(|| (plan.noise_key, black_noise(src_img, info, plan)));
-            lin_cpu(&mut img, info, plan, b);
-            if colour_noise.is_none() {
-                colour_noise = self::colour_noise(src_img, info, plan).map(|n| (plan.noise_key, n));
-            }
-            local::denoise(&mut img, s, detail_scale, colour_noise.as_ref().map(|c| &c.1));
+            let (black, colour) = match shared {
+                Some((a, c)) => (c.noise.black_noise(a, info, plan), c.noise.colour_noise(a, info, plan)),
+                None => (black_noise(src_img, info, plan), colour_noise(src_img, info, plan)),
+            };
+            lin_cpu(&mut img, info, plan, black);
+            local::denoise(&mut img, s, detail_scale, colour.as_ref());
             if plan.signed_nr {
                 local::clamp_after_nr(&mut img);
             }
@@ -1014,7 +1041,7 @@ fn prepare_cpu(
     }
     lap("prepare", t);
     if let Some((a, c)) = shared {
-        c.put(CacheEntry { src: Arc::downgrade(a), geo, sampled, lin: Some((lin_key, lin)), colour_noise, black_noise: black, planes });
+        c.put(CacheEntry { src: Arc::downgrade(a), geo, sampled, lin: Some((lin_key, lin)), planes });
     }
     prep
 }

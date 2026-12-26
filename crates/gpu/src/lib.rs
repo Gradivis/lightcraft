@@ -610,6 +610,20 @@ pub fn stage_bytes(stages: &StageCache) -> usize {
     }
 }
 
+/// How many times a view's GPU renders measured the noise of a whole frame ([`lightcraft_pipeline::NoiseMemo`]), since its
+/// stages were made (a diagnostic).
+pub fn noise_measurements(stages: &StageCache) -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stages.peek_extension::<GpuStages>().map_or(0, |g| g.noise.measured())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = stages;
+        0
+    }
+}
+
 /// How many brush parts of masks a view's GPU renders drew and how many they reused from an earlier render,
 /// `(drawn, reused)`, since its stages were made (a diagnostic). Parts painted with Auto Mask follow the photo's pixels:
 /// they are drawn for every render and counted in neither.

@@ -13,7 +13,7 @@ use lightcraft_gpu::Fault;
 use lightcraft_pipeline::{PixelWindow, RenderRequest, SourceInfo, StageCache};
 use lightcraft_raster::{Rgb32f, Rgba8};
 
-fn gpu() -> bool {
+pub(crate) fn gpu() -> bool {
     let ok = lightcraft_gpu::available();
     if !ok {
         let why = lightcraft_gpu::unavailable_reason().unwrap_or_default();

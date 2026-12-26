@@ -18,3 +18,4 @@ mod sam3_mask_decoder;
 #[cfg(feature = "sam")]
 mod sam3_necks;
 mod thumbs_bench;
+mod window_noise;

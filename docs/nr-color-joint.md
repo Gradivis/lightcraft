@@ -41,8 +41,9 @@ of the method, including the square-root and per-channel variants it replaced, i
   luminance-denoised like the frame (retouching and defringe are left out); a smaller frame
   rendered whole is measured on itself, a window of it on the whole frame. So a loupe window
   is filtered like the same pixels of the full render or the export
-  (`joint_colour_nr_measures_the_noise_of_the_whole_frame`). The model is kept in the stage
-  cache with the image before the noise reduction: moving a colour slider does not measure again.
+  (`joint_colour_nr_measures_the_noise_of_the_whole_frame`). The model is kept with the
+  view (`NoiseMemo`: the last 8, by source and `Plan::noise_key`, which holds the whole frame and what the
+  measurement runs after): moving a colour slider or the window does not measure again.
 - The stage cache keys the denoised image by the colour filter in use, so a change of process
   (Update to Current Process, undo) never reuses the other filter's result
   (`a_process_change_does_not_reuse_the_other_colour_filter`).
