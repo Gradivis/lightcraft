@@ -712,6 +712,22 @@ fn sun1_leaves_everything_else_as_v1007() {
     assert_eq!(low_sun_columns(Process::V1008, Some(1.0), &vivid), low_sun_columns(Process::V1007, None, &vivid), "Vivid lights");
 }
 
+/// SUN1 judges by the weakest channel, not by brightness: a warm glow as bright as the clip level, its blue still
+/// recorded, renders as V1007 does.
+#[test]
+fn sun1_leaves_a_bright_glow_its_colour() {
+    let warm = [1.45f32, 0.88, 0.38];
+    let k = lightcraft_color::luminance_2020(warm);
+    let glow = Rgb32f::filled(64, 64, warm.map(|v| v / k));
+    let info = SourceInfo { raw: true, clip_level: Some(1.0), ..Default::default() };
+    let on_process = |p: Process| {
+        let mut s = on(p);
+        s.light.exposure = -1.65;
+        render(&glow, &info, &s, &RenderRequest::fit(64, 64)).image.get(32, 32)
+    };
+    assert_eq!(on_process(Process::V1008), on_process(Process::V1007));
+}
+
 /// SUN1 reads the clip level through the photo's white balance, as the pixels are: a warmer or cooler one keeps the
 /// sun white.
 #[test]

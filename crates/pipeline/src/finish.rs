@@ -337,10 +337,10 @@ pub struct FinishParams {
     /// the peak is carried as white instead ([`SEP1`], [`hl1_highlight_sep`]); 0 off (V1006 and older, and wherever
     /// `hl1` is off).
     pub sep1: f32,
-    /// SUN1 (LightTable fork process V1008, temporary): the scene luminances (log2 over grey, before exposure) between
-    /// which a clipped highlight is lifted to white ([`SUN_RAMP_EV`]); `None` before V1008, on Vivid lights, on Apple
+    /// SUN1 (LightTable fork process V1008, temporary): a fully clipped pixel's scene colour before exposure, against
+    /// which clipped highlights are lifted to white ([`SUN_RAMP_EV`]); `None` before V1008, on Vivid lights, on Apple
     /// ProRAW and where the clip level is not known.
-    pub sun: Option<(f32, f32)>,
+    pub sun: Option<[f32; 3]>,
     pub sh: f32,
     pub clar: f32,
     pub tex: f32,
@@ -447,10 +447,7 @@ impl FinishParams {
             gam1: !smooth && proraw.is_none() && s.process.process() >= Process::V5,
             hl1: !smooth && info.raw && proraw.is_none() && s.process.process() >= Process::V5,
             sep1: if !smooth && info.raw && proraw.is_none() && s.process.process() >= Process::V1007 { SEP1 } else { 0.0 },
-            sun: info.clip_level.filter(|_| smooth && s.process.process() >= Process::V1008).map(|level| {
-                let clip = clip_ev(level, info, s);
-                (clip + SUN_RAMP_EV.0, clip + SUN_RAMP_EV.1)
-            }),
+            sun: info.clip_level.filter(|_| smooth && s.process.process() >= Process::V1008).map(|level| clip_colour(level, info, s)),
             sh: if proraw.is_some() { 0.0 } else { tone_slider(s.light.shadows, SHADOWS_EASE, s.process.process()) },
             proraw,
             lr_hs,
@@ -783,8 +780,8 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 None => luminance_tone(&fp.tone, c, peak, fp.gam1, fp.hl1, fp.sep1),
             };
             // SUN1 (LightTable fork process V1008, temporary): a clipped highlight stays white
-            if let Some((lo, hi)) = fp.sun {
-                d = clip_white(d, smooth(lo, hi, l_pre));
+            if let Some(clip) = fp.sun {
+                d = clip_white(d, clip_lift(raw, clip));
             }
 
             // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
@@ -1021,12 +1018,20 @@ fn adjust_scene_pixel(p: &Prepared, fp: &FinishParams, index: usize, raw: [f32; 
     (color, log_luminance)
 }
 
-/// SUN1 (LightTable fork process V1008, temporary): how far below the photo's clip level (stops, before exposure) a
-/// highlight starts to be lifted to white, and where it is lifted fully. A clipped sun's true brightness is not known,
-/// so darkening the photo must not turn it into a light grey surface; read before exposure, the lift holds at any
-/// Exposure and Highlights. Full just under the level, so noise and resampling don't show; wider is smoother round the
-/// sun but whitens recorded detail near the clip, such as faint cloud.
-pub const SUN_RAMP_EV: (f32, f32) = (-0.15, -0.05);
+/// SUN1 (LightTable fork process V1008, temporary): how far below its own clip level (stops, before exposure) a pixel's
+/// weakest channel is when the pixel starts to be lifted to white, and where it is lifted fully. A clipped sun's true
+/// brightness is not known, so darkening the photo must not turn it into a light grey surface; read before exposure, the
+/// lift holds at any Exposure and Highlights. The weakest channel, not the brightness: the glow round a sun and thin cloud
+/// are as bright as the sun with one channel still recorded, and keep their colour. Full just under the level, so noise
+/// and resampling don't show.
+pub const SUN_RAMP_EV: (f32, f32) = (-0.4, -0.05);
+
+/// SUN1: how far a scene pixel (before exposure) is lifted to white, 0 to 1. `clip`: a fully clipped pixel there.
+#[inline]
+fn clip_lift(scene: [f32; 3], clip: [f32; 3]) -> f32 {
+    let weakest = (scene[0] / clip[0]).min(scene[1] / clip[1]).min(scene[2] / clip[2]);
+    smooth(SUN_RAMP_EV.0.exp2(), SUN_RAMP_EV.1.exp2(), weakest)
+}
 
 /// SUN1: `d` (after the tone map) taken `lift` of the way to SDR white, 0 to 1. Never darkens a channel, and leaves HDR
 /// values above white alone.
@@ -1035,12 +1040,11 @@ fn clip_white(d: [f32; 3], lift: f32) -> [f32; 3] {
     d.map(|v| v + (1.0 - v).max(0.0) * lift)
 }
 
-/// SUN1: `level` ([`SourceInfo::clip_level`]) as the pixels carry it here: after the photo's white balance, in stops
-/// over grey.
-fn clip_ev(level: f32, info: &SourceInfo, s: &DevelopSettings) -> f32 {
+/// SUN1: `level` ([`SourceInfo::clip_level`]) as the pixels carry it here, after the photo's white balance.
+fn clip_colour(level: f32, info: &SourceInfo, s: &DevelopSettings) -> [f32; 3] {
     let mut white = lightcraft_raster::Rgb32f::filled(1, 1, [level; 3]);
     crate::local::white_balance(&mut white, info, s);
-    log_lum(white.get(0, 0))
+    white.get(0, 0).map(|v| v.max(1e-6))
 }
 
 /// The tone map on luminance, with the curve's chroma scale and desaturation above `peak`.

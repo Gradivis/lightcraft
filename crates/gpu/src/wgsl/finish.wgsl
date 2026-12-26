@@ -1006,9 +1006,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 d = d + (o - d) * t;
             }
         }
-        // SUN1 (LightTable fork process V1008, temporary): `finish::clip_white`, a clipped highlight stays white
+        // SUN1 (LightTable fork process V1008, temporary): `finish::clip_lift`, a clipped highlight stays white
         if (pu(F_SUN) != 0u) {
-            d = d + max(vec3<f32>(1.0) - d, vec3<f32>(0.0)) * sstep(pf(F_SUN_LO), pf(F_SUN_HI), l_pre);
+            let q = vec3<f32>(img[3u * i] / pf(F_SUN_CLIP), img[3u * i + 1u] / pf(F_SUN_CLIP + 1u), img[3u * i + 2u] / pf(F_SUN_CLIP + 2u));
+            d = d + max(vec3<f32>(1.0) - d, vec3<f32>(0.0)) * sstep(pf(F_SUN_LO), pf(F_SUN_HI), min(q.x, min(q.y, q.z)));
         }
     }
 

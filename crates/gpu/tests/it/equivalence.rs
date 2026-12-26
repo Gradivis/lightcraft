@@ -1022,6 +1022,8 @@ fn sun1_clipped_highlights_match_on_both() {
         assert!(core[0].min(core[1]).min(core[2]) >= 254, "{exposure} EV: {core:?}");
     }
     s.hdr.enabled = true;
+    // bright enough that the warm and cool rows go over SDR white, which the lift leaves alone
+    (s.light.exposure, s.light.highlights, s.light.whites) = (1.0, 0.0, 0.0);
     check_hdr("sun1 hdr", &src, &info, &s, &req, true);
 }
 
