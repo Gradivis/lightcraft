@@ -780,11 +780,12 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             // Lightroom's chain (per channel, with its Highlights / Shadows)
             let mut d = match &fp.proraw {
                 Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base),
-                None => {
-                    let sun = fp.sun.map_or(0.0, |(lo, hi)| SUN_STRENGTH * smooth(lo, hi, l_pre));
-                    luminance_tone(&fp.tone, c, peak, fp.gam1, fp.hl1, fp.sep1, sun)
-                }
+                None => luminance_tone(&fp.tone, c, peak, fp.gam1, fp.hl1, fp.sep1),
             };
+            // SUN1 (LightTable fork process V1008, temporary): a clipped highlight stays white
+            if let Some((lo, hi)) = fp.sun {
+                d = clip_white(d, smooth(lo, hi, l_pre));
+            }
 
             // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
             d = apply_light(d, light.as_ref(), preview_light.as_ref(), exact, srgb);
@@ -1024,10 +1025,15 @@ fn adjust_scene_pixel(p: &Prepared, fp: &FinishParams, index: usize, raw: [f32; 
 /// highlight starts to be lifted to white, and where it is lifted fully. A clipped sun's true brightness is not known,
 /// so darkening the photo must not turn it into a light grey surface; read before exposure, the lift holds at any
 /// Exposure and Highlights. Full just under the level, so noise and resampling don't show; wider is smoother round the
-/// sun but leaves less for Highlights to recover near the clip.
-pub const SUN_RAMP_EV: (f32, f32) = (-0.4, -0.05);
-/// SUN1: the share of the way to white a fully clipped highlight is lifted, 0 (as V1007) to 1.
-pub const SUN_STRENGTH: f32 = 1.0;
+/// sun but whitens recorded detail near the clip, such as faint cloud.
+pub const SUN_RAMP_EV: (f32, f32) = (-0.15, -0.05);
+
+/// SUN1: `d` (after the tone map) taken `lift` of the way to SDR white, 0 to 1. Never darkens a channel, and leaves HDR
+/// values above white alone.
+#[inline]
+fn clip_white(d: [f32; 3], lift: f32) -> [f32; 3] {
+    d.map(|v| v + (1.0 - v).max(0.0) * lift)
+}
 
 /// SUN1: `level` ([`SourceInfo::clip_level`]) as the pixels carry it here: after the photo's white balance, in stops
 /// over grey.
@@ -1037,11 +1043,10 @@ fn clip_ev(level: f32, info: &SourceInfo, s: &DevelopSettings) -> f32 {
     log_lum(white.get(0, 0))
 }
 
-/// The tone map on luminance, with the curve's chroma scale and desaturation above `peak`. `sun`: SUN1's lift to SDR
-/// white (0: none).
-fn luminance_tone(tone: &ToneMap, c: [f32; 3], peak: f32, gam1: bool, hl1: bool, sep1: f32, sun: f32) -> [f32; 3] {
+/// The tone map on luminance, with the curve's chroma scale and desaturation above `peak`.
+fn luminance_tone(tone: &ToneMap, c: [f32; 3], peak: f32, gam1: bool, hl1: bool, sep1: f32) -> [f32; 3] {
     let yl = luminance_2020(c);
-    let mut o = tone.apply(yl);
+    let o = tone.apply(yl);
     let mut d = if yl > 1e-9 { c.map(|v| v * o / yl) } else { [0.0; 3] };
     let k = tone.chroma_scale(o);
     if k != 1.0 {
@@ -1057,11 +1062,6 @@ fn luminance_tone(tone: &ToneMap, c: [f32; 3], peak: f32, gam1: bool, hl1: bool,
     }
     if gam1 {
         return gam1_highlight(d, o, peak);
-    }
-    if sun > 0.0 && o > 0.0 {
-        let lifted = o + (1.0 - o).max(0.0) * sun;
-        d = d.map(|v| v * lifted / o);
-        o = lifted;
     }
     let mx = d[0].max(d[1]).max(d[2]);
     if mx > peak {
@@ -1782,10 +1782,10 @@ mod tests {
         // a daylight highlight (2.5 EV) is not lifted. The tone stage works in Rec.2020, so its output's luminance is
         // Rec.2020's (the pipeline's output map sees the same Y in the output space)
         let tone = ToneMap::new(0.0, 0.0, 0.0);
-        let lamp = luminance_tone(&tone, [0.18 * 16.0 * 1.1, 0.18 * 16.0, 0.18 * 16.0 * 0.9], 1.0, true, true, 0.0, 0.0);
+        let lamp = luminance_tone(&tone, [0.18 * 16.0 * 1.1, 0.18 * 16.0, 0.18 * 16.0 * 0.9], 1.0, true, true, 0.0);
         let lamp = hl1_highlight(lamp, luminance_2020(lamp), 1.0);
         assert_eq!(clipped(lamp), 3, "{lamp:?}");
-        let day = luminance_tone(&tone, [0.18 * 5.6 * 0.95, 0.18 * 5.6, 0.18 * 5.6 * 1.1], 1.0, true, true, 0.0, 0.0);
+        let day = luminance_tone(&tone, [0.18 * 5.6 * 0.95, 0.18 * 5.6, 0.18 * 5.6 * 1.1], 1.0, true, true, 0.0);
         let day = hl1_highlight(day, luminance_2020(day), 1.0);
         assert_eq!(clipped(day), 0, "{day:?}");
 
@@ -1810,7 +1810,7 @@ mod tests {
     fn hl1_saturated_light_source_goes_to_white() {
         let tone = ToneMap::rolloff_hdr(0.0, 0.0, 0.0, 1.0);
         let out = |c: [f32; 3]| {
-            let d = luminance_tone(&tone, c, 1.0, true, true, 0.0, 0.0);
+            let d = luminance_tone(&tone, c, 1.0, true, true, 0.0);
             hl1_highlight(d, luminance_2020(d), 1.0)
         };
         let lamp = out([20.0, 0.5, 0.5]);
@@ -1835,7 +1835,7 @@ mod tests {
             let k = 0.18 / luminance_2020(c);
             let mut last = [0.0f32; 3];
             for i in 0..=240 {
-                let d = luminance_tone(&tone, c.map(|v| v * k * (i as f32 * 0.025).exp2()), 1.0, false, false, 0.0, 0.0);
+                let d = luminance_tone(&tone, c.map(|v| v * k * (i as f32 * 0.025).exp2()), 1.0, false, false, 0.0);
                 let r = gamut_map_to(mul3(&TO_709, d), luma, 1.0).0;
                 assert!((0..3).all(|j| r[j] >= last[j] - 1e-5 && r[j] <= 1.0 + 1e-5), "{c:?} step {i}: {last:?} then {r:?}");
                 last = r;

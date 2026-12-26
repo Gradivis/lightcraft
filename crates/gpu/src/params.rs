@@ -165,7 +165,7 @@ const FIELDS: &[(&str, usize)] = &[
     ("HL1", 1),
     // SEP1 (LightTable fork process V1007, temporary): `FinishParams::sep1`
     ("SEP1", 1),
-    // SUN1 (LightTable fork process V1008, temporary): `FinishParams::sun`, its strength (0 off), then its two edges
+    // SUN1 (LightTable fork process V1008, temporary): `FinishParams::sun`, on, then its two edges
     ("SUN", 1),
     ("SUN_LO", 1),
     ("SUN_HI", 1),
@@ -465,7 +465,7 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     p.b("HL1", fp.hl1);
     p.f("SEP1", fp.sep1);
     if let Some((lo, hi)) = fp.sun {
-        p.f("SUN", lightcraft_pipeline::finish::SUN_STRENGTH);
+        p.b("SUN", true);
         p.f("SUN_LO", lo);
         p.f("SUN_HI", hi);
     }
