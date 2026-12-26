@@ -198,6 +198,14 @@ pub fn renders(s: &DevelopSettings, limit: usize) -> bool {
     active(s) || blurring_masks(s, limit).next().is_some()
 }
 
+/// The smallest circle of confusion (radius in output pixels) that is blurred at all.
+const MIN_RADIUS_PX: f32 = 0.5;
+
+/// Whether [`apply`] changes any pixel: [`renders`], with a radius large enough to blur at `px_per_long`.
+pub(crate) fn blurs(s: &DevelopSettings, limit: usize, px_per_long: f64) -> bool {
+    radius_px(s, px_per_long) >= MIN_RADIUS_PX || blurring_masks(s, limit).any(|m| mask_radius_px(m, px_per_long) >= MIN_RADIUS_PX)
+}
+
 /// The largest circle of confusion (radius in output pixels) at `px_per_long` output pixels per
 /// long edge; 0 when [`active`] is false.
 pub fn radius_px(s: &DevelopSettings, px_per_long: f64) -> f32 {
@@ -479,6 +487,21 @@ pub fn apply_with(
     mattes: Option<&Mattes>,
     subject: Option<&SubjectEstimate>,
 ) {
+    let limit = masks::max_masks(frame, img.width, img.height);
+    apply_up_to(img, s, frame, px_per_long, mattes, subject, limit);
+}
+
+/// [`apply_with`] for the first `limit` masks: a reduced stand-in for a larger render keeps that render's
+/// [`masks::max_masks`], not the higher one of its own size.
+pub(crate) fn apply_up_to(
+    img: &mut Rgb32f,
+    s: &DevelopSettings,
+    frame: &Frame,
+    px_per_long: f64,
+    mattes: Option<&Mattes>,
+    subject: Option<&SubjectEstimate>,
+    limit: usize,
+) {
     let (w, h) = (img.width, img.height);
     if w == 0 || h == 0 || img.data.len() != w.saturating_mul(h) {
         return;
@@ -488,7 +511,7 @@ pub fn apply_with(
     let origin = frame.view.map_or((0, 0), |v| (at(v.x), at(v.y)));
     let full = frame.view.map_or((w as f32, h as f32), |v| (v.full_w as f32, v.full_h as f32));
     let r = radius_px(s, px_per_long);
-    if r >= 0.5 {
+    if r >= MIN_RADIUS_PX {
         let depth = DepthGrid::of(s);
         let focus = crate::timed("lens blur focus", || focus_with(img, s, frame, mattes, subject, depth.as_ref()));
         if focus.data.len() == img.data.len() {
@@ -500,9 +523,9 @@ pub fn apply_with(
         }
     }
     let ev = s.light.exposure as f32;
-    for m in blurring_masks(s, masks::max_masks(frame, w, h)) {
+    for m in blurring_masks(s, limit) {
         let r = mask_radius_px(m, px_per_long);
-        if r < 0.5 {
+        if r < MIN_RADIUS_PX {
             continue;
         }
         // the mask's strength (its Amount included) is how far out of focus a pixel is; blurring
