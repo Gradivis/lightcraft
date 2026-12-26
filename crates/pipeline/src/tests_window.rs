@@ -672,10 +672,9 @@ fn the_noise_of_a_frame_is_measured_once_for_all_its_windows() {
         ("lens blur", |s| (s.lens_blur.enabled, s.lens_blur.amount) = (true, 40.0)),
     ];
     // …and what it reads: how many of the two measurements each change repeats
-    let measured: [(&str, u64, fn(&mut DevelopSettings)); 12] = [
+    let measured: [(&str, u64, fn(&mut DevelopSettings)); 11] = [
         ("luminance NR", 1, |s| s.detail.nr_luminance = 70.0),
         ("luminance NR detail", 1, |s| s.detail.nr_detail = 10.0),
-        ("luminance NR contrast", 1, |s| s.detail.nr_contrast = 80.0),
         ("white balance", 2, |s| (s.wb.mode, s.wb.temp) = (WbMode::Custom, 4200.0)),
         ("tint", 2, |s| (s.wb.mode, s.wb.tint) = (WbMode::Custom, 40.0)),
         ("crop", 2, |s| s.crop.geometry.rect = Rect::new(0.3, 0.1, 0.95, 0.9)),
@@ -721,6 +720,22 @@ fn the_noise_of_a_frame_is_measured_once_for_all_its_windows() {
             assert_eq!(steps(what, &s), n, "{what} is measured again at {w} x {h}");
         }
         assert!(seen.iter().skip(1 + kept.len()).all(|v| *v != seen[0]), "every change that is measured again changes the noise: {seen:#?}");
+        // luminance NR Contrast keeps luminance detail, which the scene above has none of
+        let mut textured = crate::tests::colour_noise_scene(w, h, w * 2 / 3);
+        for (i, p) in textured.data.iter_mut().enumerate() {
+            let gain = 1.0 + 0.3 * ((i.wrapping_mul(2_654_435_761) >> 16 & 0xff) as f32 / 255.0 - 0.5);
+            *p = p.map(|v| v * gain);
+        }
+        let textured = Arc::new(textured);
+        let mut held = base.clone();
+        held.detail.nr_contrast = 100.0;
+        let [plain, held] = [&base, &held].map(|s| {
+            let p = plan(&textured, &info, s, &RenderRequest { window: Some(windows[0]), ..RenderRequest::fit(w, h) });
+            let fresh = bits(colour_noise(&textured, &info, &p));
+            assert_eq!(bits(memo.colour_noise(&textured, &info, &p)), fresh, "luminance NR contrast");
+            fresh
+        });
+        assert_ne!(plain, held, "luminance NR contrast changes the noise at {w} x {h}");
         // another photo of the same size and settings
         let other = Arc::new(crate::tests::colour_noise_scene(w, h, w / 3));
         let p = plan(&other, &info, &base, &RenderRequest { window: Some(windows[0]), ..RenderRequest::fit(w, h) });
