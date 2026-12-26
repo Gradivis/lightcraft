@@ -163,12 +163,16 @@ pub enum Process {
     /// longer land on one colour (`finish::SEP1`). Changes the highlight fit only. LightTable's fork (SEP1,
     /// temporary).
     V1007,
+    /// V1007, with a raw's sensor-clipped highlights staying white when Exposure or Highlights darkens them, instead of
+    /// sliding down the tone curve to grey, on [`Highlights::Smooth`] only (`finish::SUN_RAMP_EV`). LightTable's fork
+    /// (SUN1, temporary).
+    V1008,
 }
 
 impl Process {
     /// Every process, oldest first (`ProcessVersion(9)` names none and renders as V8; 11 and 12 name none and
     /// render as V10; 20 to 1000 name none and render as V19; 1002 is reserved, names none and renders as V1001).
-    pub const ALL: [Process; 22] = [
+    pub const ALL: [Process; 23] = [
         Process::V1,
         Process::V2,
         Process::V3,
@@ -191,8 +195,9 @@ impl Process {
         Process::V1005,
         Process::V1006,
         Process::V1007,
+        Process::V1008,
     ];
-    pub const LATEST: Process = Process::V1007;
+    pub const LATEST: Process = Process::V1008;
 
     pub const fn version(self) -> ProcessVersion {
         match self {
@@ -218,6 +223,7 @@ impl Process {
             Process::V1005 => ProcessVersion(1005),
             Process::V1006 => ProcessVersion(1006),
             Process::V1007 => ProcessVersion(1007),
+            Process::V1008 => ProcessVersion(1008),
         }
     }
 }

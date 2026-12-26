@@ -631,3 +631,97 @@ fn tone2_windowed_matches_the_whole_render() {
     let mean = sum as f64 / (win.w * win.h * 3) as f64;
     assert!(max <= 6 && mean <= 0.6, "max {max}, mean {mean:.3}");
 }
+
+/// SUN1 (LightTable fork process V1008): a low sun as the decode leaves it, from a warm glow on the left through partly
+/// clipped pixels a little brighter than the clip level to the fully clipped core (scene 1.0) on the right.
+fn low_sun() -> Rgb32f {
+    let smooth = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let warm = [1.45f32, 0.88, 0.38];
+    let k = lightcraft_color::luminance_2020(warm);
+    Rgb32f::from_fn(256, 32, |x, _| {
+        let x = x as f32 / 255.0;
+        let y = 0.25 * 4f32.powf((x / 0.75).min(1.0)) * (1.0 + 0.05 * smooth(0.45, 0.65, x) * (1.0 - smooth(0.65, 0.85, x)));
+        let colour = 1.0 - smooth(0.4, 0.85, x);
+        warm.map(|v| y * (1.0 + (v / k - 1.0) * colour))
+    })
+}
+
+/// [`low_sun`] rendered on `p`: each column's mean, so the dither doesn't count.
+fn low_sun_columns(p: Process, clip_level: Option<f32>, edit: &dyn Fn(&mut DevelopSettings)) -> Vec<[f32; 3]> {
+    let mut s = on(p);
+    s.detail.sharpen_amount = 0.0;
+    edit(&mut s);
+    let info = SourceInfo { raw: true, clip_level, ..Default::default() };
+    let out = render(&low_sun(), &info, &s, &RenderRequest::fit(256, 32)).image;
+    (0..out.width)
+        .map(|x| {
+            let sum = (0..out.height).fold([0.0f32; 3], |a, y| std::array::from_fn(|c| a[c] + f32::from(out.get(x, y)[c])));
+            sum.map(|v| v / out.height as f32)
+        })
+        .collect()
+}
+
+/// The core's darkest channel, and the most any channel falls on its way from the glow to the core.
+fn core_and_fall(columns: &[[f32; 3]]) -> (f32, f32) {
+    let core = columns[columns.len() - 1];
+    let (mut top, mut fall) = ([0.0f32; 3], 0.0f32);
+    for c in columns {
+        for i in 0..3 {
+            top[i] = top[i].max(c[i]);
+            fall = fall.max(top[i] - c[i]);
+        }
+    }
+    (core[0].min(core[1]).min(core[2]), fall)
+}
+
+/// SUN1: however far Exposure and Highlights darken the photo, a clipped sun stays white and no channel falls towards
+/// it (no outline). V1007 renders the same sun grey inside a brighter rim.
+#[test]
+fn sun1_keeps_a_clipped_sun_white_without_an_outline() {
+    for ev in [0.0, -0.86, -1.65, -3.0] {
+        for (highlights, whites) in [(0.0, 0.0), (-45.0, -20.0)] {
+            let edit = |s: &mut DevelopSettings| (s.light.exposure, s.light.highlights, s.light.whites) = (ev, highlights, whites);
+            let name = format!("Exposure {ev}, Highlights {highlights}, Whites {whites}");
+            let (core, fall) = core_and_fall(&low_sun_columns(Process::V1008, Some(1.0), &edit));
+            assert!(core >= 254.0 && fall <= 1.0, "V1008, {name}: core {core}, a channel falls by {fall}");
+            let (core, fall) = core_and_fall(&low_sun_columns(Process::V1007, Some(1.0), &edit));
+            assert!(core < 250.0 && fall > 3.0, "V1007, {name}: core {core}, a channel falls by {fall}");
+        }
+    }
+}
+
+/// SUN1 changes nothing on V1007 and older whatever clip level the source carries, on Vivid lights, without a known clip
+/// level, or in a picture that stays well below it.
+#[test]
+fn sun1_leaves_everything_else_as_v1007() {
+    use lightcraft_develop::Highlights;
+    let darker = |s: &mut DevelopSettings| (s.light.exposure, s.light.highlights, s.light.whites) = (-0.86, -45.0, -20.0);
+    let vivid = |s: &mut DevelopSettings| {
+        darker(s);
+        s.profile.highlights = Some(Highlights::VividLights);
+    };
+    let v1007 = low_sun_columns(Process::V1007, None, &darker);
+    for p in Process::ALL.into_iter().filter(|p| *p < Process::V1008) {
+        assert_eq!(low_sun_columns(p, Some(1.0), &darker), low_sun_columns(p, None, &darker), "{p:?}");
+    }
+    assert_eq!(low_sun_columns(Process::V1008, None, &darker), v1007, "no clip level");
+    assert_eq!(low_sun_columns(Process::V1008, Some(8.0), &darker), v1007, "far below the clip level");
+    assert_eq!(low_sun_columns(Process::V1008, Some(1.0), &vivid), low_sun_columns(Process::V1007, None, &vivid), "Vivid lights");
+}
+
+/// SUN1 reads the clip level through the photo's white balance, as the pixels are: a warmer or cooler one keeps the
+/// sun white.
+#[test]
+fn sun1_follows_the_white_balance() {
+    for temp in [4000.0, 9000.0] {
+        let edit = |s: &mut DevelopSettings| {
+            s.wb.mode = lightcraft_develop::WbMode::Custom;
+            (s.wb.temp, s.light.exposure) = (temp, -1.65);
+        };
+        let (core, _) = core_and_fall(&low_sun_columns(Process::V1008, Some(1.0), &edit));
+        assert!(core >= 254.0, "{temp} K: core {core}");
+    }
+}

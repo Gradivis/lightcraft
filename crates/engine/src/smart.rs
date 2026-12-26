@@ -127,6 +127,9 @@ struct SmartFacts {
     /// V1005 (LightTable fork, temporary): `SourceInfo::dng_base_anchor` (absent in older proxies: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dng_base_anchor: Option<[f32; 2]>,
+    /// SUN1 (LightTable fork, temporary): `SourceInfo::clip_level` (absent in older proxies: none, nothing is lifted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clip_level: Option<f32>,
     /// The semantic mattes whose bytes follow the facts, in this order.
     #[serde(default)]
     mattes: Vec<StoredMatte>,
@@ -262,6 +265,7 @@ pub(crate) fn encode_with_lens_key(img: &Rgb32f, info: Option<&SourceInfo>, lens
             proraw: i.proraw.as_deref().cloned(),
             base_anchor: i.base_anchor,
             dng_base_anchor: i.dng_base_anchor,
+            clip_level: i.clip_level,
             mattes: matte_list,
         };
         let facts = serde_json::to_vec(&facts).map_err(|e| e.to_string())?;
@@ -312,6 +316,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Rgb32f, Option<CameraTone>, Option<Source
         camera_tone: tone,
         base_anchor: f.base_anchor,
         dng_base_anchor: f.dng_base_anchor,
+        clip_level: f.clip_level,
         mattes: (!mattes.is_empty()).then(|| Arc::new(mattes)),
         local_tone: f.local_tone.map(Arc::new),
         proraw: f.proraw.map(Arc::new),

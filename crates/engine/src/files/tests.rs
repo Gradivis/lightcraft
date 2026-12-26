@@ -1397,6 +1397,22 @@ fn clipped_highlights_stay_neutral_when_darkened() {
     }
 }
 
+/// SUN1 (LightTable fork process V1008, temporary): the clip level the pipeline gets is the luminance the decode gives a
+/// fully clipped area, whatever the white balance, matrix and baseline exposure.
+#[test]
+fn clip_level_is_what_a_fully_clipped_area_decodes_to() {
+    let plain = ([1.0f32; 3], lightcraft_color::Mat3::IDENTITY, 1.0f32);
+    for (wb, matrix, gain) in [plain, ([2.4, 1.0, 1.6], yellowing_look(), 1.0), ([2.0, 1.0, 1.5], yellowing_look(), 1.7)] {
+        let colour = CameraColourModel { wb, matrix, gain, tables: None, hue_sat: None };
+        // a clipped light in a grey wall
+        let mut img = Rgb32f::from_fn(64, 64, |x, _| if x < 32 { [HIGHLIGHT_CLIP; 3] } else { wb.map(|w| 0.3 / w) });
+        colour.rebuild_highlights(&mut img);
+        colour.apply(&mut img);
+        let (level, light) = (colour.clip_level().expect("a level"), lightcraft_color::luminance_2020(img.get(8, 32)));
+        assert!((level / light - 1.0).abs() < 1e-4, "{level} vs {light}");
+    }
+}
+
 /// A smooth pink gradient (`[0.9k, k, 0.8k]` in the sensor, k from 0.8 to 1.35, white balance `[2.5, 1, 1.6]`)
 /// through the point where green clips, 1600 px long, in `rows` of a 1600 × `height` picture that is otherwise
 /// near black, rebuilt and rendered at Exposure -2. Returns the rendered colour of the middle row's last

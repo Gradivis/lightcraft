@@ -981,7 +981,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         d = proraw_tone(c, base);
     } else {
         let yl = lum2020(c);
-        let o = tone_apply(yl);
+        var o = tone_apply(yl);
         if (yl > 1e-9) {
             d = c * o / yl;
         }
@@ -1000,6 +1000,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else if (pu(F_GAM1) != 0u) {
             d = gam1_highlight(d, o, peak, 0.0);
         } else {
+            // SUN1 (LightTable fork process V1008, temporary): `finish::SUN_RAMP_EV`, a clipped highlight stays white
+            if (pf(F_SUN) > 0.0) {
+                let sun = pf(F_SUN) * sstep(pf(F_SUN_LO), pf(F_SUN_HI), l_pre);
+                if (sun > 0.0 && o > 0.0) {
+                    let lifted = o + max(1.0 - o, 0.0) * sun;
+                    d = d * lifted / o;
+                    o = lifted;
+                }
+            }
             let mx = max(d.x, max(d.y, d.z));
             if (mx > peak) {
                 let t = clamp((mx - peak) / max(mx - o, 1e-6), 0.0, 1.0);

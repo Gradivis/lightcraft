@@ -73,6 +73,15 @@ impl CameraColourModel<'_> {
         lightcraft_raw::highlight::reconstruct_own_colour(img, self.wb, HIGHLIGHT_CLIP, clipped_white(&self.matrix), mask);
     }
 
+    /// SUN1 (LightTable fork process V1008, temporary): the scene luminance [`Self::rebuild_highlights`] and
+    /// [`Self::apply`] give a pixel whose channels all clipped ([`lightcraft_pipeline::SourceInfo::clip_level`]).
+    pub fn clip_level(&self) -> Option<f32> {
+        let mut white = Rgb32f::filled(1, 1, [HIGHLIGHT_CLIP; 3]);
+        self.rebuild_highlights(&mut white);
+        self.apply(&mut white);
+        Some(lightcraft_color::luminance_2020(white.get(0, 0))).filter(|y| y.is_finite() && *y > 0.0)
+    }
+
     /// White balance, matrix, tables and baseline exposure, in place.
     pub fn apply(&self, img: &mut Rgb32f) {
         let (wb, m, gain) = (self.wb, self.matrix.to_f32(), self.gain);

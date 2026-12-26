@@ -288,6 +288,7 @@ fn load_bytes_now(
                 camera_tone,
                 base_anchor,
                 dng_base_anchor,
+                clip_level: colour.clip_level(),
                 mattes,
                 local_tone,
                 proraw,

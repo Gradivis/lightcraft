@@ -996,6 +996,35 @@ fn hl1_curve_stage_scales_colours_above_white_on_both() {
     check("hl1 curve stage", &src, &info, &s, &RenderRequest::fit(320, 240));
 }
 
+/// SUN1 (LightTable fork process V1008, temporary): the lift of clipped highlights to white is the same on the GPU, in
+/// SDR and HDR, with the curve stage after it.
+#[test]
+fn sun1_clipped_highlights_match_on_both() {
+    if !gpu() {
+        return;
+    }
+    // 1.5 EV under the clip level to 0.5 over it, left to right: warm, neutral and cool
+    let src = Arc::new(Rgb32f::from_fn(320, 240, |x, y| {
+        let e = 2f32.powf(x as f32 / 160.0 - 1.5);
+        match y / 80 {
+            0 => [1.5 * e, 0.9 * e, 0.4 * e],
+            1 => [e; 3],
+            _ => [0.7 * e, 1.05 * e, 1.6 * e],
+        }
+    }));
+    let info = SourceInfo { raw: true, clip_level: Some(1.0), ..Default::default() };
+    let req = RenderRequest::fit(320, 240);
+    let mut s = DevelopSettings { process: Process::V1008.version(), ..Default::default() };
+    for (exposure, highlights, whites) in [(0.0, 0.0, 0.0), (-0.86, -45.0, -20.0), (-3.0, 0.0, 0.0)] {
+        (s.light.exposure, s.light.highlights, s.light.whites) = (exposure, highlights, whites);
+        check(&format!("sun1 {exposure} EV"), &src, &info, &s, &req);
+        let core = lightcraft_gpu::render(&src, &info, &s, &req, None).expect("gpu render").image.get(300, 120);
+        assert!(core[0].min(core[1]).min(core[2]) >= 254, "{exposure} EV: {core:?}");
+    }
+    s.hdr.enabled = true;
+    check_hdr("sun1 hdr", &src, &info, &s, &req, true);
+}
+
 /// Black pixels have no hue. The GPU's `atan2(0, 0)` is undefined (NaN on some GPUs), which made
 /// every exactly black pixel NaN once a colour tool ran, and a lightening vignette then showed it:
 /// the CPU lifted the black corners, the GPU left them black.

@@ -136,6 +136,10 @@ pub struct SourceInfo {
     /// (`LightTable:BaseAnchor`, the raw's `base_anchor`), used in its place from process V1005 on; `None` for any
     /// other source.
     pub dng_base_anchor: Option<[f32; 2]>,
+    /// SUN1 (LightTable fork process V1008, temporary): the scene luminance the decode gives a pixel whose channels all
+    /// clipped, before the photo's white balance and exposure; `None` (rendered sources, an older smart preview): not
+    /// known, and nothing is lifted.
+    pub clip_level: Option<f32>,
     /// Segmentation mattes stored in the file (DNG semantic masks): AI masks use them.
     pub mattes: Option<Arc<masks::Mattes>>,
     /// The raw's own local tone mapping (DNG `ProfileGainTableMap`), rendered only when the
@@ -164,6 +168,7 @@ impl Default for SourceInfo {
             camera_tone: None,
             base_anchor: None,
             dng_base_anchor: None,
+            clip_level: None,
             mattes: None,
             local_tone: None,
             proraw: None,
