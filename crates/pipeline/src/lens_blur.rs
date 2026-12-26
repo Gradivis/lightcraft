@@ -1470,7 +1470,7 @@ mod tests {
         }
         // the window grows by the mask's blur
         let win = crate::PixelWindow { x: 60, y: 40, w: 20, h: 20 };
-        assert!(window_for_reads(&s, w, h, w as f64, win).w > 20);
+        assert!(window_for_reads(&s, 1, w, h, w as f64, win).w > 20);
         // hidden or at 0: nothing
         for change in [|m: &mut Mask| m.visible = false, |m: &mut Mask| m.adjust.lens_blur = 0.0, |m: &mut Mask| m.adjust.lens_blur_off = true] {
             let mut t = s.clone();
@@ -1523,7 +1523,7 @@ mod tests {
         let win = crate::PixelWindow { x: 200, y: 40, w: 20, h: 20 };
         let mut no_t = s.clone();
         no_t.masks[0].adjust.lens_blur_transition = 0.0;
-        assert!(window_for_reads(&s, w, h, w as f64, win).w > window_for_reads(&no_t, w, h, w as f64, win).w);
+        assert!(window_for_reads(&s, 1, w, h, w as f64, win).w > window_for_reads(&no_t, 1, w, h, w as f64, win).w);
         // at Amount 0 the outside isn't blurred either
         s.masks[0].adjust.amount = 0.0;
         let mut out = img.clone();
