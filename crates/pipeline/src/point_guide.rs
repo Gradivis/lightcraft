@@ -11,7 +11,8 @@
 //! samples renders as before, bit for bit. The GPU port is `guide_k` (`map.wgsl`), over the `finish` kernel's own colours.
 
 use lightcraft_color::perceptual::{lab_to_lch, lch_to_lab, oklab_from_2020, oklab_to_2020};
-use lightcraft_raster::{Rgb32f, blur};
+use lightcraft_develop::DevelopSettings;
+use lightcraft_raster::{Plane, Rgb32f, blur};
 
 use crate::Prepared;
 use crate::colorops::{ColorInput, ColorOps, PointK};
@@ -160,6 +161,29 @@ fn after_samples(ks: &[PointK], lch: [f32; 3]) -> [f32; 3] {
     ks.iter().fold(lch, |lch, k| shift(k, lch, k.weight(lch[0], lch[1], lch[2])))
 }
 
+/// How much each pixel belongs to the range of sample `i` of `s`, for [`crate::Overlay::PointColorRange`]. Measured where
+/// the sample acts, so what comes later (Vibrance, colour grading, a mask's colour, fitting a lamp into the output space)
+/// neither hides a colour that is changed nor shows one that is not. `at`: the guide, OkLab per pixel of a `w` wide render.
+pub fn range(at: &[[f32; 3]], w: usize, s: &DevelopSettings, i: usize) -> Option<Plane> {
+    let resolved = |p| PointK::new(&crate::bridge::to_craft_point_color(p));
+    let this = resolved(s.point_colors.get(i)?);
+    let before: Vec<PointK> = s.point_colors.iter().take(i).filter(|p| !p.is_neutral()).map(resolved).collect();
+    let mut out = Plane::new(w, at.len() / w.max(1));
+    crate::for_rows(&mut out.data, w, |y, row| {
+        for (v, lab) in row.iter_mut().zip(&at[y * w..]) {
+            let [l, c, h] = after_samples(&before, lab_to_lch(*lab));
+            *v = this.weight(l, c, h);
+        }
+    });
+    Some(out)
+}
+
+/// [`range`] on the CPU render `p`.
+pub(crate) fn range_of(p: &Prepared, fp: &FinishParams, s: &DevelopSettings, i: usize) -> Option<Plane> {
+    s.point_colors.get(i)?;
+    range(&seen(p, fp, false), p.img.width, s, i)
+}
+
 /// `ops` up to the samples: the mixer alone.
 fn before_points(ops: &ColorOps) -> craft_develop::colorops::ColorOps {
     let mut mixer = ops.0.clone();
@@ -247,6 +271,41 @@ mod tests {
             }
             let (own, others) = (column(3 * W / 4 + 1), column(W / 4 + 1));
             assert!(own > 0.85 && others < 0.05, "noise {noise}: a line of the colour {own}, of the other {others}");
+        }
+    }
+
+    /// The shown range is where a change lands, whatever comes after it: Vibrance, Saturation and grading move the finished
+    /// colours, and Display P3 writes them as other numbers.
+    #[test]
+    fn the_shown_range_is_where_the_change_is_made() {
+        use crate::{OutputSpace, Overlay};
+        let src = chart(0.0);
+        let info = SourceInfo::default();
+        let mut s = DevelopSettings::default();
+        (s.color.vibrance, s.color.saturation) = (60.0, -45.0);
+        (s.grading.global.hue, s.grading.global.sat) = (200.0, 60.0);
+        let [lum, chroma, hue] =
+            crate::colorops::sample(&src, &info, &s, Point::new(0.1, 0.5), crate::colorops::ColorInput::Point).expect("a pick").map(f64::from);
+        s.point_colors.push(PointColor { lum, chroma, hue: hue.to_degrees(), lum_shift: -60.0, ..Default::default() });
+        for space in [OutputSpace::Srgb, OutputSpace::DisplayP3] {
+            let req = RenderRequest { space, ..RenderRequest::fit(W, H) };
+            let plain = DevelopSettings { point_colors: Vec::new(), ..s.clone() };
+            let [before, after] = [&plain, &s].map(|s| render(&src, &info, s, &req).image);
+            let shown = render(&src, &info, &s, &RenderRequest { overlay: Overlay::PointColorRange(0), ..req }).image;
+            let (mut inside, mut outside) = (0, 0);
+            for ((a, b), v) in before.data.iter().zip(&after.data).zip(&shown.data) {
+                let colourful = |p: &[u8; 4]| p[..3].iter().max().unwrap_or(&0) - p[..3].iter().min().unwrap_or(&0);
+                let moved = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+                // (what is in between is partly in the range, and partly grey)
+                if moved > 25 {
+                    inside += 1;
+                    assert!((0..3).all(|c| a[c].abs_diff(v[c]) <= 4), "{space:?}: {a:?} is changed and shown as {v:?}");
+                } else if moved <= 1 {
+                    outside += 1;
+                    assert!(colourful(v) <= 1, "{space:?}: {a:?} is not changed and shown as {v:?}");
+                }
+            }
+            assert!(inside > W * H / 3 && outside > W * H / 3, "{inside} inside, {outside} outside");
         }
     }
 

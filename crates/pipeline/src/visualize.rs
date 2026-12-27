@@ -2,7 +2,8 @@
 //! (they run on the 8-bit result, after the histogram is taken).
 //!
 //! - **Point Color range:** the photo is rendered without that sample's own adjustment; pixels
-//!   inside the sample's range keep their colour, the rest turn grey (weighted by the range).
+//!   inside the sample's range keep their colour, the rest turn grey (weighted by the range, which
+//!   both renderers measure where the sample acts: [`crate::point_guide::range`]).
 //! - **Visualize Spots** (Remove tool): a high-pass of the luminance thresholded to black/white,
 //!   so dust spots and specks stand out as white dots. The scale is relative to the image (the
 //!   same spots show at any preview size); the threshold slider (0..100) raises sensitivity.
@@ -17,13 +18,9 @@
 
 use std::borrow::Cow;
 
-use lightcraft_color::perceptual::{lab_to_lch, oklab_from_2020};
-use lightcraft_color::transfer::srgb_to_linear;
-use lightcraft_color::{REC2020, SRGB};
 use lightcraft_develop::DevelopSettings;
 use lightcraft_raster::{Plane, Rgba8};
 
-use crate::colorops::PointK;
 use crate::{Plan, for_rows};
 
 /// A diagnostic view of a render.
@@ -305,7 +302,7 @@ const DETAIL_GAIN: f32 = 320.0;
 
 /// Draw overlay `o` over `img` (rendered with `plan`). `plane` is what the overlay shows, at the
 /// image's size: the evaluated alpha of the mask an [`Overlay::Mask`] shows (see
-/// [`Overlay::mask`]) or a sharpening view's [`sharpen_plane`]; `masks` is the set of alphas an
+/// [`Overlay::mask`]), a sharpening view's [`sharpen_plane`] or a Point Color sample's range; `masks` is the set of alphas an
 /// [`Overlay::AllMasks`] shows, one per visible mask with components.
 pub fn apply(img: &mut Rgba8, o: Overlay, plan: &Plan<'_>, plane: Option<&Plane>, masks: Option<&[Plane]>) {
     let refs: Option<Vec<&Plane>> = masks.map(|m| m.iter().collect());
@@ -317,9 +314,9 @@ pub fn apply_borrowed(img: &mut Rgba8, o: Overlay, plan: &Plan<'_>, plane: Optio
     match o {
         // drawn by the renderer from the HDR rendition ([`hdr_range`])
         Overlay::None | Overlay::HdrRange => {}
-        Overlay::PointColorRange(i) => {
-            if let Some(p) = plan.settings.point_colors.get(i as usize) {
-                point_color_range(img, &PointK::new(&crate::bridge::to_craft_point_color(p)));
+        Overlay::PointColorRange(_) => {
+            if let Some(a) = plane.filter(|a| (a.width, a.height) == (img.width, img.height)) {
+                point_color_range(img, a);
             }
         }
         Overlay::Spots(t) => spots(img, t, plan.px_per_long),
@@ -462,19 +459,13 @@ fn spots(img: &mut Rgba8, t: u8, ppl: f64) {
     }
 }
 
-fn point_color_range(img: &mut Rgba8, k: &PointK) {
-    let m = SRGB.to_space(&REC2020).to_f32();
-    let lut: Vec<f32> = (0..256).map(|v| srgb_to_linear(v as f32 / 255.0)).collect();
+fn point_color_range(img: &mut Rgba8, range: &Plane) {
     let w = img.width;
-    for_rows(&mut img.data, w, |_, row| {
-        for px in row.iter_mut() {
-            let lin = [lut[px[0] as usize], lut[px[1] as usize], lut[px[2] as usize]];
-            let c = std::array::from_fn(|r| m[r][0] * lin[0] + m[r][1] * lin[1] + m[r][2] * lin[2]);
-            let [l, ch, h] = lab_to_lch(oklab_from_2020(c));
-            let a = k.weight(l, ch, h);
+    for_rows(&mut img.data, w, |y, row| {
+        for (px, a) in row.iter_mut().zip(&range.data[y * w..]) {
             let grey = 0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32;
-            for c in 0..3 {
-                px[c] = (grey + (px[c] as f32 - grey) * a).round().clamp(0.0, 255.0) as u8;
+            for c in px.iter_mut().take(3) {
+                *c = (grey + (*c as f32 - grey) * a).round().clamp(0.0, 255.0) as u8;
             }
         }
     });
@@ -512,6 +503,9 @@ pub fn hdr_range(img: &mut Rgba8, hdr: &crate::DeepImage, luma: [f32; 3]) {
 mod tests {
     use super::*;
     use crate::{RenderRequest, SourceInfo, render};
+    use lightcraft_color::perceptual::{lab_to_lch, oklab_from_2020};
+    use lightcraft_color::transfer::srgb_to_linear;
+    use lightcraft_color::{REC2020, SRGB};
     use lightcraft_develop::PointColor;
     use lightcraft_raster::Rgb32f;
 

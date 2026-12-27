@@ -956,7 +956,12 @@ pub fn render(
     }
 
     // 4. masks
-    let pointed = !lightcraft_pipeline::colorops::ColorOps::new(s).points.is_empty();
+    // the sample whose range is shown needs the guide too, though its own change is left out
+    let shown_point = match req.overlay {
+        lightcraft_pipeline::Overlay::PointColorRange(i) => Some(i as usize).filter(|i| *i < s.point_colors.len()),
+        _ => None,
+    };
+    let pointed = shown_point.is_some() || !lightcraft_pipeline::colorops::ColorOps::new(s).points.is_empty();
     let (masks, terms) = masks(&mut cx, &lin, &prep, &plan, &mut host, brushes, pointed);
     lap("masks", &mut t, &mut cx);
 
@@ -1037,6 +1042,7 @@ pub fn render(
     // Point Color compares the colours round each pixel (`lightcraft_pipeline::point_guide`): a pass for what its samples
     // get, then the guide, after the mask planes
     let mut guide = None;
+    let mut shown_guide = None;
     if pointed {
         let (pass_at, off_at) = (crate::params::index("GUIDE_PASS").unwrap_or(0), crate::params::index("GUIDE_OFF").unwrap_or(0));
         let off = if masks.is_some() { terms.len() * n + if prep.chroma.is_some() { 3 * n } else { 0 } } else { 0 };
@@ -1048,6 +1054,7 @@ pub fn render(
         let own = masks.is_none().then(|| cx.gpu.buffer(3 * n));
         if let Some(dst) = own.as_ref().or(masks.as_ref()) {
             point_guide(&mut cx, &lab, dst, (w, h), plan.px_per_long, off);
+            shown_guide = shown_point.map(|i| (i, cx.slice(dst, off, 3 * n)));
         }
         guide = own;
     }
@@ -1121,6 +1128,10 @@ pub fn render(
             let l = host.log_l.get_or_insert_with(|| Arc::new(cx.read_plane(&prep.log_l, w, h))).clone();
             lightcraft_pipeline::masks::evaluate_one(m, &plan.frame, w, h, &img, &l, s.light.exposure as f32, plan.mattes.as_deref())
         }
+    });
+    let overlay_mask = overlay_mask.or_else(|| {
+        let (i, at) = shown_guide?;
+        lightcraft_pipeline::point_guide::range(&cx.read_rgb(&at, w, h).data, w, s, i)
     });
     // a sharpening view: the detail planes this render sharpened with
     let overlay_mask = overlay_mask.or_else(|| {
