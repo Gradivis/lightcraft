@@ -56,6 +56,10 @@ const FIELDS: &[(&str, usize)] = &[
     ("MIX_LUM", 8),
     ("NPC", 1),
     ("PC", 8 * POINT_WORDS),
+    // Point Color's guide (`lightcraft_pipeline::point_guide`): its offset in the `masks` buffer (three words per pixel);
+    // and on for the pass that writes what the guide is made of, OkLab after the mixer, instead of the picture
+    ("GUIDE_OFF", 1),
+    ("GUIDE_PASS", 1),
     ("BW", 1),
     ("BW_MIX", 8),
     ("GRADING", 1),

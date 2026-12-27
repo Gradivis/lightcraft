@@ -85,7 +85,12 @@ fn read(
         ops.vibrance = 0.;
         ops.saturation = 0.;
     }
-    let pixels = finish_with(&p, &fp, false, Stop::Color(input), |_, _, rgb| rgb);
+    let pixels = if input == ColorInput::Point {
+        // what the sample will compare, so the pick is off by no more noise than what it is compared with
+        crate::point_guide::compared(&p, &fp)
+    } else {
+        finish_with(&p, &fp, false, Stop::Color(input), |_, _, rgb| if input == ColorInput::Bw { rgb } else { oklab_from_2020(rgb) })
+    };
     let mut lab = [0.; 3];
     let mut direction = [0.; 2];
     for i in crate::footprint(&plan, pos) {
@@ -98,7 +103,7 @@ fn read(
             direction[1] += sin;
             [l, c * cos, c * sin]
         } else {
-            oklab_from_2020(value)
+            value
         };
         for k in 0..3 {
             lab[k] += v[k] / 9.;

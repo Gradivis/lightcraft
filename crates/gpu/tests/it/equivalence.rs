@@ -496,6 +496,20 @@ fn cases() -> Vec<(&'static str, Edit)> {
                 PointColor { lum: 0.4, chroma: 0.01, hue: 0.0, lum_shift: -30.0, ..Default::default() },
             ];
         }),
+        ("point color after the mixer, beside masks with moire", |s| {
+            use lightcraft_develop::{LocalAdjustments, PointColor};
+            s.mixer.orange.hue = 30.0;
+            s.mixer.blue.sat = 40.0;
+            s.point_colors =
+                vec![PointColor { lum: 0.6, chroma: 0.09, hue: 70.0, hue_shift: 60.0, lum_shift: 40.0, range: 100.0, ..Default::default() }];
+            let shape = MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.3, ry: 0.3, angle: 0.0, feather: 60.0, invert: false };
+            s.masks = vec![Mask {
+                id: 1,
+                components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }],
+                adjust: LocalAdjustments { moire: 60.0, exposure: 0.3, ..Default::default() },
+                ..Default::default()
+            }];
+        }),
         ("b&w mix", |s| {
             s.treatment = Treatment::Bw;
             s.bw_mix.blue = 60.0;

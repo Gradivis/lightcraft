@@ -55,6 +55,7 @@ mod noise_memo;
 pub mod nrc_joint;
 pub mod optics;
 pub mod output;
+pub mod point_guide;
 pub mod profiles;
 pub mod proraw;
 pub mod redeye;

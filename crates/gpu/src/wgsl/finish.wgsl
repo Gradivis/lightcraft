@@ -1,6 +1,6 @@
 // The per-pixel stage: a straight port of `lightcraft_pipeline::finish` (keep in step with it).
 // Bindings: img (rgb, pre-exposure), log_l, base, clar, tex, dark, masks (NMASK planes, then the
-// blurred chromaticity when HAS_CHROMA), aux
+// blurred chromaticity when HAS_CHROMA, then Point Color's guide at GUIDE_OFF), aux
 // (tone LUT | chroma curve | sRGB LUT | curve LUTs | mask terms | light operator tables), out (packed RGBA8; a float render:
 // three words per pixel, see `F_DEEP`).
 
@@ -361,50 +361,54 @@ fn band_weights(h: f32) -> array<f32, 8> {
     return w;
 }
 
-// `PointK::apply` for Point Color sample `k` (OkLCh in, OkLCh out).
-fn point_color(k: u32, lch: vec3<f32>) -> vec3<f32> {
+// `PointK::weight` of Point Color sample `k` for an OkLCh colour.
+fn point_weight(k: u32, lch: vec3<f32>) -> f32 {
     let o = F_PC + k * POINT_WORDS;
-    let sl = pf(o);
     let sc = pf(o + 1u);
-    let sh = pf(o + 2u);
-    let var_k = pf(o + 6u);
     let wh_ = pf(o + 7u);
     let wc_ = pf(o + 8u);
     let wl_ = pf(o + 9u);
-    var l = lch.x;
-    var c = lch.y;
-    var h = lch.z;
     var wh = 1.0;
     if (sc >= 0.02) {
-        wh = (1.0 - sstep(0.5 * wh_, wh_, abs(wrap_angle(h - sh)))) * sstep(0.005, 0.025, c);
+        wh = (1.0 - sstep(0.5 * wh_, wh_, abs(wrap_angle(lch.z - pf(o + 2u))))) * sstep(0.005, 0.025, lch.y);
     }
     if (wh <= 0.0) {
-        return lch;
+        return 0.0;
     }
-    let wc = 1.0 - sstep(0.5 * wc_, wc_, abs(c - sc));
-    let wl = 1.0 - sstep(0.5 * wl_, wl_, abs(l - sl));
-    let w = wh * wc * wl;
+    let wc = 1.0 - sstep(0.5 * wc_, wc_, abs(lch.y - sc));
+    let wl = 1.0 - sstep(0.5 * wl_, wl_, abs(lch.x - pf(o)));
+    return wh * wc * wl;
+}
+
+// `point_guide::shift`: sample `k` on an OkLCh colour, at weight `w`.
+fn point_shift(k: u32, lch: vec3<f32>, w: f32) -> vec3<f32> {
     if (w <= 0.0) {
         return lch;
     }
-    h += w * (var_k * wrap_angle(h - sh) + pf(o + 3u));
-    c += w * var_k * (c - sc);
-    c = max(c * (1.0 + w * pf(o + 4u)), 0.0);
-    l += w * (var_k * (l - sl) + pf(o + 5u));
-    return vec3<f32>(l, c, h);
+    let o = F_PC + k * POINT_WORDS;
+    let var_k = pf(o + 6u);
+    let c = lch.y + w * var_k * (lch.y - pf(o + 1u));
+    return vec3<f32>(
+        lch.x + w * (var_k * (lch.x - pf(o)) + pf(o + 5u)),
+        max(c * (1.0 + w * pf(o + 4u)), 0.0),
+        lch.z + w * (var_k * wrap_angle(lch.z - pf(o + 2u)) + pf(o + 3u)),
+    );
 }
 
-// `ColorOps::apply`.
-fn color_ops(rgb: vec3<f32>, local_sat: f32, local_hue: f32) -> vec3<f32> {
-    if (pu(F_OPS_IDENTITY) != 0u && local_sat == 0.0 && local_hue == 0.0) {
-        return rgb;
-    }
-    let lab0 = oklab(rgb);
-    var l = lab0.x;
-    var c = sqrt(lab0.y * lab0.y + lab0.z * lab0.z);
+// OkLCh of an OkLab colour.
+fn lch_of(lab: vec3<f32>) -> vec3<f32> {
+    let c = sqrt(lab.y * lab.y + lab.z * lab.z);
     // a neutral (black or grey) pixel has no hue: atan2(0, 0) is undefined in WGSL (NaN on some
     // GPUs, which a later lightening such as the vignette then shows); the CPU's atan2 gives 0
-    var h = select(atan2(lab0.z, lab0.y), 0.0, c == 0.0);
+    return vec3<f32>(lab.x, c, select(atan2(lab.z, lab.y), 0.0, c == 0.0));
+}
+
+// The colour mixer of `ColorOps::apply`: linear Rec.2020 in, OkLCh out.
+fn mixed(rgb: vec3<f32>) -> vec3<f32> {
+    let lch = lch_of(oklab(rgb));
+    var l = lch.x;
+    var c = lch.y;
+    var h = lch.z;
     if (pu(F_MIXER) != 0u) {
         let w = band_weights(h);
         var dh = 0.0;
@@ -420,12 +424,27 @@ fn color_ops(rgb: vec3<f32>, local_sat: f32, local_hue: f32) -> vec3<f32> {
         c *= max(1.0 + ds, 0.0);
         l += dl * chroma_w * sqrt(max(l, 0.05));
     }
-    for (var k = 0u; k < pu(F_NPC); k++) {
-        let r = point_color(k, vec3<f32>(l, c, h));
-        l = r.x;
-        c = r.y;
-        h = r.z;
+    return vec3<f32>(l, c, h);
+}
+
+// `ColorOps::apply` of output pixel `i`, with `PointGuide::apply` for its samples (which only a `guided` pass has).
+fn color_ops(i: u32, guided: bool, rgb: vec3<f32>, local_sat: f32, local_hue: f32) -> vec3<f32> {
+    if (pu(F_OPS_IDENTITY) != 0u && local_sat == 0.0 && local_hue == 0.0) {
+        return rgb;
     }
+    var lch = mixed(rgb);
+    if (guided) {
+        let o = pu(F_GUIDE_OFF) + 3u * i;
+        var seen = lch_of(vec3<f32>(masks[o], masks[o + 1u], masks[o + 2u]));
+        for (var k = 0u; k < pu(F_NPC); k++) {
+            let w = point_weight(k, seen);
+            lch = point_shift(k, lch, w);
+            seen = point_shift(k, seen, w);
+        }
+    }
+    var l = lch.x;
+    var c = lch.y;
+    var h = lch.z;
     let vib = pf(F_VIBRANCE);
     if (vib != 0.0) {
         let low = 1.0 - clamp(c / 0.22, 0.0, 1.0);
@@ -792,8 +811,19 @@ fn hl1_gamut(r: vec3<f32>, luma: vec3<f32>, top: f32) -> vec3<f32> {
     return hl1_highlight(q, dot(luma, q), top);
 }
 
+// Two kernels of one stage, `guided` a constant in each: a photo without Point Color runs the code it always did, to the
+// last bit (a compiler may round otherwise what shares a kernel with more work).
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    finish(gid, false);
+}
+
+@compute @workgroup_size(16, 16)
+fn main_guided(@builtin(global_invocation_id) gid: vec3<u32>) {
+    finish(gid, true);
+}
+
+fn finish(gid: vec3<u32>, guided: bool) {
     let w = pu(F_W);
     let h = pu(F_H);
     let x = gid.x;
@@ -1030,7 +1060,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // --- colour
-    d = color_ops(d, lt[11], lt[12]);
+    if (guided && pu(F_GUIDE_PASS) != 0u) {
+        let q = mixed(d);
+        out[3u * i] = bitcast<u32>(q.x);
+        out[3u * i + 1u] = bitcast<u32>(q.y * cos(q.z));
+        out[3u * i + 2u] = bitcast<u32>(q.y * sin(q.z));
+        return;
+    }
+    d = color_ops(i, guided, d, lt[11], lt[12]);
     if (tint_on) {
         let lab = oklab(d);
         d = oklab_inv(vec3<f32>(lab.x, lab.y + tint_dir.x * 0.08 * tint_amt, lab.z + tint_dir.y * 0.08 * tint_amt));

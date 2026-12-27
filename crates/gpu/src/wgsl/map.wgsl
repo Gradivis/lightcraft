@@ -333,3 +333,49 @@ fn fringe_apply(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     let f = 1.0 - min(k, 1.0);
     put_rgb(i, max(oklab_inv(vec3<f32>(lab.x, lab.y * f, lab.z * f)), vec3<f32>(0.0)));
 }
+
+// `point_guide::apart`, squared, and `point_guide::differs`.
+fn apart2(d: vec3<f32>) -> f32 {
+    return 0.25 * d.x * d.x + d.y * d.y + d.z * d.z;
+}
+
+fn differs(p: vec3<f32>, q: vec3<f32>, start: f32) -> f32 {
+    return sstep(1.0, 2.0, sqrt(apart2(p - q)) / start);
+}
+
+// `point_guide::guide` (a: OkLab, b: its wide average). P[1..] = width, height, radius of the small average, half of
+// `SAME_SURFACE`, `NOISE_MARGIN`, offset in `dst`.
+@compute @workgroup_size(256)
+fn guide_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = lin_index(g, nw);
+    if (i >= pu(0u)) {
+        return;
+    }
+    let w = i32(pu(1u));
+    let h = i32(pu(2u));
+    let r = i32(pu(3u));
+    let x = i32(i) % w;
+    let y = i32(i) / w;
+    var near = vec3<f32>(0.0);
+    var square = 0.0;
+    for (var dy = -r; dy <= r; dy++) {
+        let line = clamp(y + dy, 0, h - 1) * w;
+        for (var dx = -r; dx <= r; dx++) {
+            let q = rgb_a(u32(line + clamp(x + dx, 0, w - 1)));
+            near += q;
+            square += apart2(q);
+        }
+    }
+    let k = 1.0 / f32((2 * r + 1) * (2 * r + 1));
+    near = near * k;
+    let error = sqrt(max(square * k - apart2(near), 0.0) * k);
+    let own = rgb_a(i);
+    let wide = vec3<f32>(b[3u * i], b[3u * i + 1u], b[3u * i + 2u]);
+    let same = pf(4u);
+    let fine = near + (own - near) * differs(own, near, same);
+    let v = wide + (fine - wide) * differs(near, wide, max(same, pf(5u) * error));
+    let o = pu(6u) + 3u * i;
+    dst[o] = v.x;
+    dst[o + 1u] = v.y;
+    dst[o + 2u] = v.z;
+}
