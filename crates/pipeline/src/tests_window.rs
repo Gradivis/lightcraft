@@ -648,7 +648,8 @@ fn diagnostic_overlays_in_a_window_match_the_full_render() {
 }
 
 /// The noise a window is filtered with belongs to its frame: every window gets the same bits as a render that keeps
-/// nothing, from one measurement, until something the measurement reads changes.
+/// nothing, from one measurement, until something the measurement reads changes; and once its
+/// tiles are kept, from the second measurement, they are sampled again only when the frame itself changes.
 #[test]
 fn the_noise_of_a_frame_is_measured_once_for_all_its_windows() {
     use crate::{NoiseMemo, black_noise, colour_noise, nrc_joint, plan};
@@ -671,19 +672,19 @@ fn the_noise_of_a_frame_is_measured_once_for_all_its_windows() {
         ("a spot moved", |s| s.spots[0].points[0].x = 0.6),
         ("lens blur", |s| (s.lens_blur.enabled, s.lens_blur.amount) = (true, 40.0)),
     ];
-    // …and what it reads: how many of the two measurements each change repeats
-    let measured: [(&str, u64, fn(&mut DevelopSettings)); 11] = [
-        ("luminance NR", 1, |s| s.detail.nr_luminance = 70.0),
-        ("luminance NR detail", 1, |s| s.detail.nr_detail = 10.0),
-        ("white balance", 2, |s| (s.wb.mode, s.wb.temp) = (WbMode::Custom, 4200.0)),
-        ("tint", 2, |s| (s.wb.mode, s.wb.tint) = (WbMode::Custom, 40.0)),
-        ("crop", 2, |s| s.crop.geometry.rect = Rect::new(0.3, 0.1, 0.95, 0.9)),
-        ("straighten", 2, |s| s.crop.geometry.angle = 4.0),
-        ("quarter turn", 2, |s| s.orientation = Orientation::Rotate90),
-        ("flip", 2, |s| s.crop.flip_h = true),
-        ("lens distortion", 2, |s| s.optics.distortion = 40.0),
-        ("perspective", 2, |s| s.geometry.vertical = 25.0),
-        ("negative", 2, |s| s.negative.enabled = true),
+    // …and what it reads: how many of the two measurements each change repeats, and how often it samples the tiles
+    let measured: [(&str, (u64, u64), fn(&mut DevelopSettings)); 11] = [
+        ("luminance NR", (1, 0), |s| s.detail.nr_luminance = 70.0),
+        ("luminance NR detail", (1, 0), |s| s.detail.nr_detail = 10.0),
+        ("white balance", (2, 0), |s| (s.wb.mode, s.wb.temp) = (WbMode::Custom, 4200.0)),
+        ("tint", (2, 0), |s| (s.wb.mode, s.wb.tint) = (WbMode::Custom, 40.0)),
+        ("negative", (2, 0), |s| s.negative.enabled = true),
+        ("crop", (2, 2), |s| s.crop.geometry.rect = Rect::new(0.3, 0.1, 0.95, 0.9)),
+        ("straighten", (2, 2), |s| s.crop.geometry.angle = 4.0),
+        ("quarter turn", (2, 2), |s| s.orientation = Orientation::Rotate90),
+        ("flip", (2, 2), |s| s.crop.flip_h = true),
+        ("lens distortion", (2, 2), |s| s.optics.distortion = 40.0),
+        ("perspective", (2, 2), |s| s.geometry.vertical = 25.0),
     ];
     // a frame that is one tile, and one measured on a grid of them
     for (w, h) in [(1200, 800), (1900, 1300)] {
@@ -691,9 +692,9 @@ fn the_noise_of_a_frame_is_measured_once_for_all_its_windows() {
         let memo = NoiseMemo::default();
         let windows = [(0, 0), (w / 3, h / 4), (w - 150, h - 120)].map(|(x, y)| PixelWindow { x, y, w: 150, h: 120 });
         let mut seen = Vec::new();
-        // the measurements made for all windows of `s`, each checked against a render without a memo
+        // the measurements and the samplings made for all windows of `s`, each checked against a render without a memo
         let mut steps = |what: &str, s: &DevelopSettings| {
-            let before = memo.measured();
+            let before = (memo.measured(), memo.sampled());
             let mut values: Vec<_> = Vec::new();
             for win in windows {
                 let p = plan(&src, &info, s, &RenderRequest { window: Some(win), ..RenderRequest::fit(w, h) });
@@ -706,13 +707,13 @@ fn the_noise_of_a_frame_is_measured_once_for_all_its_windows() {
             }
             assert!(values.iter().all(|v| *v == values[0]), "{what}: every window of a frame has the same noise");
             seen.push(values.swap_remove(0));
-            memo.measured() - before
+            (memo.measured() - before.0, memo.sampled() - before.1)
         };
-        assert_eq!(steps("first", &base), 2);
+        assert_eq!(steps("first", &base), (2, 2));
         for (what, edit) in kept {
             let mut s = base.clone();
             edit(&mut s);
-            assert_eq!(steps(what, &s), 0, "{what} is not measured again at {w} x {h}");
+            assert_eq!(steps(what, &s), (0, 0), "{what} is not measured again at {w} x {h}");
         }
         for (what, n, edit) in measured {
             let mut s = base.clone();
@@ -740,6 +741,20 @@ fn the_noise_of_a_frame_is_measured_once_for_all_its_windows() {
         let other = Arc::new(crate::tests::colour_noise_scene(w, h, w / 3));
         let p = plan(&other, &info, &base, &RenderRequest { window: Some(windows[0]), ..RenderRequest::fit(w, h) });
         assert_eq!(bits(memo.colour_noise(&other, &info, &p)), bits(colour_noise(&other, &info, &p)), "another photo");
+        // the tiles of one frame are held from its second measurement on, while its photo is
+        assert_eq!(memo.bytes(), 0);
+        let mut quieter = base.clone();
+        for (luminance, sampled) in [(50.0, 1), (60.0, 0)] {
+            quieter.detail.nr_luminance = luminance;
+            let p = plan(&other, &info, &quieter, &RenderRequest { window: Some(windows[0]), ..RenderRequest::fit(w, h) });
+            let before = memo.sampled();
+            assert_eq!(bits(memo.colour_noise(&other, &info, &p)), bits(colour_noise(&other, &info, &p)), "from kept tiles");
+            assert_eq!(memo.sampled() - before, sampled);
+        }
+        let tiles = nrc_joint::tiles(w, h).iter().map(|t| t.w * t.h * 12).sum::<usize>();
+        assert_eq!(memo.bytes(), tiles);
+        drop(other);
+        assert_eq!(memo.bytes(), 0, "a freed photo's tiles go");
     }
 }
 

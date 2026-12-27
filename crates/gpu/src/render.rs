@@ -172,7 +172,7 @@ impl GpuStages {
         self.lock().len()
     }
 
-    /// Device bytes held (each buffer counted once).
+    /// Device bytes held (each buffer counted once), and those of the noise tiles kept with them.
     pub fn bytes(&self) -> usize {
         let mut seen: Vec<*const Buf> = Vec::new();
         let mut total = 0;
@@ -200,7 +200,7 @@ impl GpuStages {
         if let Some((_, b)) = &*self.source.lock().unwrap_or_else(|e| e.into_inner()) {
             add(b);
         }
-        total
+        total + self.noise.bytes()
     }
 
     /// Drop everything (e.g. when memory is needed).
