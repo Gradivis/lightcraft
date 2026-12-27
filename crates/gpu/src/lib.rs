@@ -597,7 +597,7 @@ pub fn source_uploads() -> u64 {
     }
 }
 
-/// Device bytes held by a view's GPU stages (kept with its [`StageCache`]); 0 when it has none.
+/// Device bytes held by a view's GPU stages (kept with its [`StageCache`]), and those of their noise tiles; 0 when it has none.
 pub fn stage_bytes(stages: &StageCache) -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     {

@@ -191,7 +191,7 @@ pub enum Downscale {
     #[default]
     Smooth,
     /// Lanczos-3: keeps the detail a smaller output can hold, as a dedicated downscale does
-    /// (exports, #2970). Its slight overshoot at hard edges stays below the output sharpening's.
+    /// (exports, #2970), held at hard edges and round lights, where plain Lanczos-3 rings.
     Sharp,
 }
 
@@ -199,7 +199,7 @@ impl Downscale {
     pub fn filter(self) -> lightcraft_raster::resample::Filter {
         match self {
             Downscale::Smooth => lightcraft_raster::resample::Filter::Mitchell,
-            Downscale::Sharp => lightcraft_raster::resample::Filter::Lanczos3,
+            Downscale::Sharp => lightcraft_raster::resample::Filter::Lanczos3Held,
         }
     }
 }
@@ -457,7 +457,7 @@ impl StageCache {
         self.ext.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|e| e.clone().downcast::<T>().ok())
     }
 
-    /// Bytes of the intermediate images held (each buffer counted once). The sources they were
+    /// Bytes of the intermediate images and noise tiles held (each buffer counted once). The sources they were
     /// made from are not held, so they are not counted, except one kept with [`Self::keep_source`].
     pub fn bytes(&self) -> usize {
         fn size<T>(i: &lightcraft_raster::Image<T>) -> usize {
@@ -485,7 +485,7 @@ impl StageCache {
                 add(Arc::as_ptr(p) as usize, size(p));
             }
         }
-        total
+        total + self.noise.bytes()
     }
 
     /// Number of cached output sizes.
@@ -1008,48 +1008,56 @@ fn measures_colour_noise(p: &Plan<'_>) -> bool {
 /// are left out. `None` when the joint colour NR is off, or when the render is the whole frame and
 /// that is a single tile: the noise is then measured on the image itself, as the CPU and the GPU do.
 pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc_joint::JointNoise> {
-    if !measures_colour_noise(p) {
-        return None;
-    }
+    measures_colour_noise(p).then(|| colour_noise_of(noise_tiles(src, p), info, p))
+}
+
+/// The tiles of the whole frame its noise is measured on ([`nrc_joint::tiles`]), resampled and nothing else: they
+/// depend on the source and [`Plan::full`] only. The source is oriented and prefiltered once for all of them.
+fn noise_tiles(src: &Rgb32f, p: &Plan<'_>) -> Vec<Rgb32f> {
+    let (full, fw, fh) = &p.full;
+    timed("noise tile sampling", || full.sample_windows(src, *fw, *fh, &nrc_joint::tiles(*fw, *fh)))
+}
+
+/// [`colour_noise`] measured on `tiles` ([`noise_tiles`] of this plan).
+fn colour_noise_of(mut tiles: Vec<Rgb32f>, info: &SourceInfo, p: &Plan<'_>) -> nrc_joint::JointNoise {
     let s = &*p.settings;
     let (full, fw, fh) = &p.full;
     let windows = nrc_joint::tiles(*fw, *fh);
     let t = profiling().then(std::time::Instant::now);
     let (lum, _) = local::nr_params(s, p.detail_scale);
-    // the source oriented and prefiltered once for all tiles
-    let sampled = full.sample_windows(src, *fw, *fh, &windows);
-    let tiles: Vec<Rgb32f> = windows
-        .into_iter()
-        .zip(sampled)
-        .map(|(t, mut img)| {
-            let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, t) };
-            let tile = Plan {
-                settings: Cow::Borrowed(s),
-                frame,
-                w: t.w,
-                h: t.h,
-                eyes: Vec::new(),
-                fixed_air: None,
-                keep: None,
-                mattes: None,
-                lens_subject: None,
-                full: p.full.clone(),
-                frame_context: None,
-                glow_key: None,
-                ..*p
-            };
-            negative::apply_in(&mut img, s, Some(&tile.frame));
-            local_tone::apply(&mut img, info, &tile);
-            local::white_balance_for_nr(&mut img, info, s, p.signed_nr);
-            local::apply_luminance_nr(&mut img, lum, local::nr_contrast_weight(s));
-            img
+    // Each batch writes disjoint tiles in place. The fit still sees frame order.
+    const BATCH: usize = 4;
+    timed("noise tile preparation", || {
+        for_rows(&mut tiles, BATCH, |batch, chunk| {
+            for (img, t) in chunk.iter_mut().zip(&windows[batch * BATCH..]) {
+                let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, *t) };
+                let tile = Plan {
+                    settings: Cow::Borrowed(s),
+                    frame,
+                    w: t.w,
+                    h: t.h,
+                    eyes: Vec::new(),
+                    fixed_air: None,
+                    keep: None,
+                    mattes: None,
+                    lens_subject: None,
+                    full: p.full.clone(),
+                    frame_context: None,
+                    glow_key: None,
+                    ..*p
+                };
+                negative::apply_in(img, s, Some(&tile.frame));
+                local_tone::apply(img, info, &tile);
+                local::white_balance_for_nr(img, info, s, p.signed_nr);
+                local::apply_luminance_nr(img, lum, local::nr_contrast_weight(s));
+            }
         })
-        .collect();
-    let noise = nrc_joint::noise_of_tiles(&tiles);
+    });
+    let noise = timed("noise tile fit", || nrc_joint::noise_of_owned_tiles(tiles));
     if let Some(t) = t {
-        eprintln!("    nr colour noise model ({} tiles): {:.0} ms", tiles.len(), t.elapsed().as_secs_f64() * 1e3);
+        eprintln!("    nr colour noise model ({} tiles): {:.0} ms", windows.len(), t.elapsed().as_secs_f64() * 1e3);
     }
-    Some(noise)
+    noise
 }
 
 /// Whether [`black_noise`] measures anything for this plan.
@@ -1071,10 +1079,14 @@ pub fn black_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<f32>
     if !measures_black_noise(p) {
         return None;
     }
+    black_noise_of(noise_tiles(src, p), info, p)
+}
+
+/// [`black_noise`] measured on `sampled` ([`noise_tiles`] of this plan).
+fn black_noise_of(sampled: Vec<Rgb32f>, info: &SourceInfo, p: &Plan<'_>) -> Option<f32> {
     let s = &*p.settings;
     let (full, fw, fh) = &p.full;
     let windows = nrc_joint::tiles(*fw, *fh);
-    let sampled = full.sample_windows(src, *fw, *fh, &windows);
     let tiles: Vec<Rgb32f> = windows
         .into_iter()
         .zip(sampled)

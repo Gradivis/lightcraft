@@ -13,7 +13,7 @@ fn mild_sharp_reductions_suppress_above_target_nyquist_aliases() {
         values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64
     };
     let mut frame = Frame::new(1000, 100, &DevelopSettings::default(), true);
-    frame.downscale = Filter::Lanczos3;
+    frame.downscale = Filter::Lanczos3Held;
     for (w, h) in [(900, 90), (800, 80)] {
         let k = 1000.0 / w as f64;
         let unfiltered = Rgb32f::from_fn(w, h, |x, y| source.sample_bilinear(((x as f64 + 0.5) * k) as f32, ((y as f64 + 0.5) * k) as f32));
@@ -32,7 +32,7 @@ fn a_height_only_reduction_is_prefiltered_too() {
         values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64
     };
     let mut frame = Frame::new(100, 1000, &DevelopSettings::default(), true);
-    frame.downscale = Filter::Lanczos3;
+    frame.downscale = Filter::Lanczos3Held;
     let (w, h) = (100, 900);
     assert!(frame.sample_plan(100, 1000, w, h).prefilter.is_some(), "a reduction on either axis is prefiltered");
     let k = 1000.0 / h as f64;

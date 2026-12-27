@@ -172,7 +172,7 @@ impl GpuStages {
         self.lock().len()
     }
 
-    /// Device bytes held (each buffer counted once).
+    /// Device bytes held (each buffer counted once), and those of the noise tiles kept with them.
     pub fn bytes(&self) -> usize {
         let mut seen: Vec<*const Buf> = Vec::new();
         let mut total = 0;
@@ -200,7 +200,7 @@ impl GpuStages {
         if let Some((_, b)) = &*self.source.lock().unwrap_or_else(|e| e.into_inner()) {
             add(b);
         }
-        total
+        total + self.noise.bytes()
     }
 
     /// Drop everything (e.g. when memory is needed).
@@ -476,18 +476,37 @@ fn taps(src: usize, dst: usize, filter: Filter) -> Vec<u32> {
     t
 }
 
+/// [`taps`] of `Filter::Lanczos3Held`, with the near taps of each output pixel, for the `resize_held_*` kernels.
+fn held_taps(src: usize, dst: usize) -> Vec<u32> {
+    let w = lightcraft_raster::resample::weights(src, dst, Filter::Lanczos3Held);
+    let nears = lightcraft_raster::resample::near_taps(src, dst);
+    let mut t = Vec::with_capacity(dst * 5);
+    let mut weights = Vec::new();
+    let base = dst * 5;
+    for ((lo, ws), near) in w.iter().zip(&nears) {
+        t.extend([*lo, ws.len(), base + weights.len(), near.start, near.end].map(|v| v as u32));
+        weights.extend(ws.iter().map(|v| v.to_bits()));
+    }
+    t.extend(weights);
+    t
+}
+
 /// `lightcraft_raster::resample::resize` of an `nc`-channel image.
 pub(crate) fn resize(cx: &mut Cx<'_>, src: &Buf, (sw, sh): (usize, usize), (dw, dh): (usize, usize), nc: usize, filter: Filter) -> Buf {
     let (dw, dh) = (dw.max(1), dh.max(1));
     if (sw, sh) == (dw, dh) {
         return cx.copy(src);
     }
-    let tx = cx.gpu.upload(&taps(sw, dw, filter));
+    let held = filter == Filter::Lanczos3Held;
+    let table = |src: usize, dst: usize| if held { held_taps(src, dst) } else { taps(src, dst, filter) };
+    let (across, down) = if held { ("resize_held_h", "resize_held_v") } else { ("resize_h", "resize_v") };
+    let limit = lightcraft_raster::resample::LOBE_LIMIT.to_bits();
+    let tx = cx.gpu.upload(&table(sw, dw));
     let tmp = cx.gpu.buffer(dw * sh * nc);
-    cx.run("resize_h", &[sw as u32, sh as u32, dw as u32, nc as u32], &[Some(src), Some(&tx), Some(&tmp)], groups2(dw, sh, [16, 16]));
-    let ty = cx.gpu.upload(&taps(sh, dh, filter));
+    cx.run(across, &[sw as u32, sh as u32, dw as u32, nc as u32, limit], &[Some(src), Some(&tx), Some(&tmp)], groups2(dw, sh, [16, 16]));
+    let ty = cx.gpu.upload(&table(sh, dh));
     let out = cx.gpu.buffer(dw * dh * nc);
-    cx.run("resize_v", &[dw as u32, sh as u32, dh as u32, nc as u32], &[Some(&tmp), Some(&ty), Some(&out)], groups2(dw, dh, [16, 16]));
+    cx.run(down, &[dw as u32, sh as u32, dh as u32, nc as u32, limit], &[Some(&tmp), Some(&ty), Some(&out)], groups2(dw, dh, [16, 16]));
     out
 }
 

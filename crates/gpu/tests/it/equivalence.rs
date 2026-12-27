@@ -1095,6 +1095,25 @@ fn geometry_variants() {
     }
 }
 
+/// An export's downscale (`Downscale::Sharp`), with lamps far over the display's white beside dark texture.
+#[test]
+fn sharp_downscale_matches_cpu() {
+    if !gpu() {
+        return;
+    }
+    let base = scene(2, 900, 600);
+    let src = Arc::new(Rgb32f::from_fn(900, 600, |x, y| if x % 90 < 14 && y % 75 < 11 { [12.0, 9.0, 6.0] } else { base.get(x, y) }));
+    let raw = SourceInfo { raw: true, ..Default::default() };
+    let sharp = |edge| RenderRequest { downscale: lightcraft_pipeline::Downscale::Sharp, ..RenderRequest::fit(edge, edge) };
+    let mut turned = DevelopSettings { orientation: Orientation::Rotate90, ..Default::default() };
+    turned.crop.geometry.rect = Rect::new(0.2, 0.1, 0.9, 0.8);
+    turned.crop.geometry.angle = -4.0;
+    for edge in [810, 450, 200] {
+        check(&format!("sharp {edge}"), &src, &raw, &DevelopSettings::default(), &sharp(edge));
+        check(&format!("sharp {edge}, turned and cropped"), &src, &raw, &turned, &sharp(edge / 2));
+    }
+}
+
 #[test]
 fn embedded_lens_perspective_edges_match() {
     if !gpu() {
