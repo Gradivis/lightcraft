@@ -624,9 +624,9 @@ pub fn noise_measurements(stages: &StageCache) -> u64 {
     }
 }
 
-/// How many brush parts of masks, and gradients under a lens or perspective warp, a view's GPU renders drew and how many
-/// they reused from an earlier render, `(drawn, reused)`, since its stages were made (a diagnostic). Parts painted with Auto Mask follow the photo's pixels:
-/// they are drawn for every render and counted in neither.
+/// How many brush parts of masks, gradients under a lens or perspective warp and stored segmentations (Object, Prompt) a
+/// view's GPU renders drew and how many they reused from an earlier render, `(drawn, reused)`, since its stages were made
+/// (a diagnostic). Parts painted with Auto Mask are drawn for every render and counted in neither.
 pub fn brush_plane_counts(stages: &StageCache) -> (u64, u64) {
     #[cfg(not(target_arch = "wasm32"))]
     {

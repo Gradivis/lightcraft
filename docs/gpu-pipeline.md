@@ -260,8 +260,11 @@ walks the drive.
 - Brush planes: a brush part of a mask painted without Auto Mask reads no pixels, so its alpha plane (drawn by the
   kernel or, past 4096 dabs, on the CPU) stays with the stages (`BrushPlane`) and later renders combine it as it is. It is
   reused only when the source, the frame, the output size, the part's invert and every stroke are equal, compared as
-  values. The same holds for a linear or radial gradient under a lens or perspective warp, which the CPU draws. Only a render that succeeded leaves its planes, only those it used, at most 128 MiB per output size. Auto
-  Mask, range and AI parts are drawn for every render. `brush_plane_counts` says how many were drawn and reused
+  values. The same holds for a linear or radial gradient under a lens or perspective warp, which the CPU draws, and for a
+  stored segmentation (Object, Prompt), also drawn on the CPU: its edges follow the photo's brightness before exposure, so
+  it is drawn again when `lin_key` changes too (white balance, noise reduction, retouching). Only a render that succeeded
+  leaves its planes, only those it used, at most 128 MiB per output size. Auto Mask, range and heuristic parts are drawn
+  for every render. `brush_plane_counts` says how many were drawn and reused
   (`tests/it/brush_planes.rs`; with `LIGHTCRAFT_GPU_REQUIRED` set these tests fail without a GPU instead of skipping).
 - One command encoder per render; the only mid-render readback is the airlight samples (dehaze, when
   the dark channel is recomputed). Dropped buffers are recycled (exact size, ≤ 2 GB pool) once the

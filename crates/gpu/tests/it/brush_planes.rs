@@ -1,4 +1,4 @@
-//! The alpha planes of brush parts kept with a view's stages (`GpuStages`): a render that reuses them is the same
+//! The alpha planes of brush, gradient and found parts kept with a view's stages (`GpuStages`): a render that reuses them is the same
 //! picture, byte for byte, as one that draws everything, and each plane is reused exactly when nothing it was drawn from
 //! changed. Every step checks both: a plane kept too long shows in the picture, one never reused in the counts.
 //! Skips when no GPU adapter exists, unless `LIGHTCRAFT_GPU_REQUIRED` is set: then these tests fail without one.
@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use lightcraft_develop::{
-    BrushStroke, DevelopSettings, EmbeddedLens, EmbeddedWarp, LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape, Process,
+    BrushStroke, DevelopSettings, EmbeddedLens, EmbeddedWarp, LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape, Process, SegMask, Spot,
+    WbMode,
 };
 use lightcraft_geom::{Orientation, Point, Rect};
 use lightcraft_gpu::Fault;
@@ -571,4 +572,205 @@ fn bench_gradients() {
     let mut ms: Vec<f64> = (1..=16).map(&mut draw).collect();
     ms.sort_by(f64::total_cmp);
     eprintln!("Exposure drag, two gradients under a lens correction, 2560 px: min {:.1} ms, median {:.1} ms", ms[0], ms[8]);
+}
+
+/// A grid over `rect` of the photo: selected where `inside` is above 0.
+fn seg(side: usize, rect: Option<[f64; 4]>, inside: impl Fn(f64, f64) -> f64) -> SegMask {
+    let [x0, y0, x1, y1] = rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let at = |i: usize, a: f64, b: f64| a + (b - a) * (i as f64 + 0.5) / side as f64;
+    let logits: Vec<f32> = (0..side * side).map(|i| (inside(at(i % side, x0, x1), at(i / side, y0, y1)) * 40.0).clamp(-9.0, 9.0) as f32).collect();
+    match rect {
+        Some(r) => SegMask::from_logits_in(side, &logits, r),
+        None => SegMask::from_logits(side, &logits),
+    }
+}
+
+fn disc(cx: f64, cy: f64, r: f64) -> impl Fn(f64, f64) -> f64 {
+    move |x, y| r - (x - cx).hypot(y - cy)
+}
+
+/// What a model found: one mask of a description, one of a clicked object with a zoomed-in pass over part of it. Their
+/// grids are coarser than the picture, so their edges follow the photo's.
+fn found() -> DevelopSettings {
+    let subject = MaskShape::Prompt { text: "subject".into(), seg: Some(seg(48, None, disc(0.4, 0.5, 0.25))), detail: vec![], edge: 0.0 };
+    let rect = [0.5, 0.2, 0.9, 0.6];
+    let object = MaskShape::Object {
+        hint: vec![Point::new(0.7, 0.4)],
+        exclude: vec![],
+        seg: Some(seg(32, None, disc(0.7, 0.4, 0.15))),
+        detail: vec![seg(48, Some(rect), disc(0.7, 0.4, 0.14))],
+        edge: 0.0,
+    };
+    DevelopSettings {
+        masks: vec![mask(1, 1.5, vec![part(MaskOp::Add, subject)]), mask(2, -1.5, vec![part(MaskOp::Add, object)])],
+        ..Default::default()
+    }
+}
+
+/// The parts of a found mask that can change: its grids and its Edge.
+fn found_parts(m: &mut Mask) -> (&mut Option<SegMask>, &mut Vec<SegMask>, &mut f64) {
+    match &mut m.components[0].shape {
+        MaskShape::Object { seg, detail, edge, .. } | MaskShape::Prompt { seg, detail, edge, .. } => (seg, detail, edge),
+        other => panic!("not found by a model: {other:?}"),
+    }
+}
+
+#[test]
+fn a_found_mask_is_drawn_again_only_when_it_changed() {
+    if !gpu() {
+        return;
+    }
+    let view = View::new(&scene(1));
+    let base = found();
+    let first = view.step("first render", &base, &fit(), (2, 0));
+    view.step("the same again", &base, &fit(), (0, 2));
+    // (Exposure moves the photo's brightness after the planes are drawn from it)
+    let kept: [(&str, fn(&mut DevelopSettings)); 9] = [
+        ("exposure", |s| s.light.exposure += 0.4),
+        ("contrast", |s| s.light.contrast = 30.0),
+        ("highlights", |s| s.light.highlights = -60.0),
+        ("saturation", |s| s.color.saturation = 40.0),
+        ("clarity", |s| s.effects.clarity = 40.0),
+        ("a mask's own exposure", |s| s.masks[0].adjust.exposure = -0.5),
+        ("a mask's amount", |s| s.masks[1].adjust.amount = 40.0),
+        ("a whole mask inverted", |s| s.masks[1].invert = true),
+        ("edges refined", |s| s.masks[0].refine = 50.0),
+    ];
+    for (what, edit) in kept {
+        let mut s = base.clone();
+        edit(&mut s);
+        assert!(view.step(what, &s, &fit(), (0, 2)) != first, "{what} shows");
+    }
+
+    let drawn: [(&str, fn(&mut Mask)); 5] = [
+        ("found again", |m| *found_parts(m).0 = Some(seg(48, None, disc(0.55, 0.5, 0.2)))),
+        ("a zoomed-in pass", |m| *found_parts(m).1 = vec![seg(48, Some([0.3, 0.3, 0.8, 0.8]), disc(0.5, 0.5, 0.2))]),
+        ("a harder edge", |m| *found_parts(m).2 = -60.0),
+        ("a softer edge", |m| *found_parts(m).2 = 60.0),
+        ("part inverted", |m| m.components[0].invert = true),
+    ];
+    for i in 0..2 {
+        for (what, edit) in drawn {
+            view.draw("settle", &base, &fit());
+            let mut s = base.clone();
+            edit(&mut s.masks[i]);
+            let what = format!("{what}, mask {}", i + 1);
+            assert!(view.step(&what, &s, &fit(), (1, 1)) != first, "{what} shows");
+            assert!(view.step(&format!("{what}, undone"), &base, &fit(), (1, 1)) == first, "{what}: undo brings the picture back");
+        }
+    }
+
+    // nothing found yet: nothing is drawn, so nothing is kept
+    let mut waiting = base.clone();
+    for m in &mut waiting.masks {
+        let (seg, detail, _) = found_parts(m);
+        (*seg, *detail) = (None, vec![]);
+    }
+    view.step("nothing found yet", &waiting, &fit(), (0, 0));
+}
+
+/// A found mask's edges follow the photo's brightness, so it is drawn again when that changed, and in every other frame.
+#[test]
+fn a_found_mask_is_drawn_again_when_the_photo_beneath_it_changed() {
+    if !gpu() {
+        return;
+    }
+    let view = View::new(&scene(1));
+    let base = found();
+    let first = view.step("first render", &base, &fit(), (2, 0));
+    let beneath: [(&str, fn(&mut DevelopSettings)); 4] = [
+        ("white balance", |s| (s.wb.mode, s.wb.temp) = (WbMode::Custom, 9000.0)),
+        ("noise reduction", |s| s.detail.nr_luminance = 80.0),
+        ("a spot healed", |s| {
+            s.spots = vec![Spot { points: vec![Point::new(0.4, 0.3)], size: 0.05, source_offset: Some(Point::new(0.2, 0.2)), ..Default::default() }]
+        }),
+        ("defringe", |s| (s.optics.defringe_purple_amount, s.optics.defringe_green_amount) = (20.0, 20.0)),
+    ];
+    for (what, edit) in beneath {
+        let mut s = base.clone();
+        edit(&mut s);
+        view.step(what, &s, &fit(), (2, 0));
+        view.step(&format!("{what}, Exposure"), &brighter(&s), &fit(), (0, 2));
+        // (a size keeps the planes of its last picture only, as it does its linear image)
+        assert!(view.step(&format!("{what}, undone"), &base, &fit(), (2, 0)) == first);
+    }
+    // (Lens Blur is laid on the linear image, and again for every Exposure: see `lens_blur::key`)
+    let mut blurred = base.clone();
+    (blurred.lens_blur.enabled, blurred.lens_blur.amount) = (true, 60.0);
+    view.step("lens blur", &blurred, &fit(), (2, 0));
+    view.step("lens blur, Exposure", &brighter(&blurred), &fit(), (2, 0));
+    view.step("lens blur off", &base, &fit(), (2, 0));
+
+    let frames: [(&str, fn(&mut DevelopSettings)); 6] = [
+        ("crop", |s| s.crop.geometry.rect = Rect::new(0.1, 0.15, 0.8, 0.9)),
+        ("straighten", |s| s.crop.geometry.angle = 5.0),
+        ("quarter turn", |s| s.orientation = Orientation::Rotate90),
+        ("flip", |s| s.crop.flip_h = true),
+        ("lens distortion", |s| s.optics.distortion = 30.0),
+        ("perspective", |s| s.geometry.vertical = 20.0),
+    ];
+    for (what, edit) in frames {
+        let mut s = base.clone();
+        edit(&mut s);
+        assert!(view.step(what, &s, &fit(), (2, 0)) != first, "{what} shows");
+        view.step(&format!("{what}, Exposure"), &brighter(&s), &fit(), (0, 2));
+        assert!(view.step(&format!("{what}, undone"), &base, &fit(), (0, 2)) == first);
+    }
+    let at = |x: usize| RenderRequest { window: Some(PixelWindow { x, y: 200, w: 320, h: 240 }), ..RenderRequest::fit(1200, 1200) };
+    view.step("a window", &base, &at(300), (2, 0));
+    view.step("the window, Exposure", &brighter(&base), &at(300), (0, 2));
+    view.step("the window moved", &base, &at(340), (2, 0));
+    view.step("a smaller size", &base, &RenderRequest::fit(500, 500), (2, 0));
+
+    // the next photo in the same view, of the same size: another picture under the same outline
+    let next = View { src: scene(2), ..view };
+    next.step("next photo", &base, &fit(), (2, 0));
+    next.step("next photo, Exposure", &brighter(&base), &fit(), (0, 2));
+}
+
+/// Each part of a mask is kept on its own: painting on a found selection does not draw it again.
+#[test]
+fn a_found_part_is_kept_beside_parts_of_other_kinds() {
+    if !gpu() {
+        return;
+    }
+    let view = View::new(&scene(1));
+    let mut s = found();
+    let luminance = MaskShape::LuminanceRange { lo: 0.3, hi: 0.8, lo_feather: 0.1, hi_feather: 0.1 };
+    s.masks[0].components.push(part(MaskOp::Intersect, luminance));
+    s.masks[1].components.push(part(MaskOp::Subtract, MaskShape::Brush { strokes: vec![stroke(&[(0.6, 0.4), (0.8, 0.4)], 0.04)] }));
+    view.step("first render", &s, &fit(), (3, 0));
+    view.step("Exposure", &brighter(&s), &fit(), (0, 3));
+    // the brush does not read the photo, the found parts do
+    let mut warmer = s.clone();
+    (warmer.wb.mode, warmer.wb.temp) = (WbMode::Custom, 9000.0);
+    view.step("white balance", &warmer, &fit(), (2, 1));
+}
+
+/// `cargo test --release -p lightcraft-gpu --test it bench_found -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_found() {
+    if !gpu() {
+        return;
+    }
+    let src = Arc::new(lightcraft_scenes::demo_library()[1].render(6000, 4000));
+    let req = RenderRequest::fit(2560, 1600);
+    let stages = StageCache::default();
+    let mut s = found();
+    let mut drag = |what: &str, edit: fn(&mut DevelopSettings, f64)| {
+        let mut draw = |i: usize| {
+            edit(&mut s, i as f64);
+            let t = std::time::Instant::now();
+            lightcraft_gpu::try_render(&src, &info(), &s, &req, Some(&stages)).expect("gpu render");
+            t.elapsed().as_secs_f64() * 1e3
+        };
+        draw(0);
+        let mut ms: Vec<f64> = (1..=16).map(&mut draw).collect();
+        ms.sort_by(f64::total_cmp);
+        eprintln!("{what} drag, two found masks, 2560 px: min {:.1} ms, median {:.1} ms", ms[0], ms[8]);
+    };
+    drag("Exposure", |s, i| s.light.exposure = 0.05 * i);
+    drag("Edge", |s, i| *found_parts(&mut s.masks[0]).2 = i);
+    drag("White balance", |s, i| (s.wb.mode, s.wb.temp) = (WbMode::Custom, 6000.0 + 50.0 * i));
 }
