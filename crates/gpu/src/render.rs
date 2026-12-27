@@ -1962,7 +1962,12 @@ fn masks(
                 }
                 None => {
                     // no kernel: evaluate on the CPU
-                    let img = host.lin.get_or_insert_with(|| Arc::new(cx.read_rgb(lin, w, h))).clone();
+                    let img = if is_found(&comp.shape) {
+                        // (it reads the brightness alone: the colours stay where they are)
+                        Arc::new(Rgb32f::new(0, 0))
+                    } else {
+                        host.lin.get_or_insert_with(|| Arc::new(cx.read_rgb(lin, w, h))).clone()
+                    };
                     let l = host.log_l.get_or_insert_with(|| Arc::new(cx.read_plane(&prep.log_l, w, h))).clone();
                     let mut v = lightcraft_pipeline::masks::shape_alpha(&comp.shape, frame, w, h, &img, &l, ev, plan.mattes.as_deref());
                     if comp.invert {
