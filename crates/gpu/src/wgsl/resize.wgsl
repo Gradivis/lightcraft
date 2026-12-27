@@ -119,3 +119,26 @@ fn resize_held_v(@builtin(global_invocation_id) g: vec3<u32>) {
         dst[(g.y * w + g.x) * nc + c] = held(entry, (table[entry] * w + g.x) * nc + c, w * nc);
     }
 }
+
+// The colour of the second picture (`table`, as f32 bits) laid on the brightness of the first (`resample::colour_on`).
+// P: w, h, least and most scale (f32 bits).
+@compute @workgroup_size(16, 16)
+fn resize_colour(@builtin(global_invocation_id) g: vec3<u32>) {
+    let w = pu(0u);
+    if (g.x >= w || g.y >= pu(1u)) {
+        return;
+    }
+    let i = (g.y * w + g.x) * 3u;
+    let luma = vec3<f32>(0.2627, 0.678, 0.0593);
+    let colour = vec3<f32>(bitcast<f32>(table[i]), bitcast<f32>(table[i + 1u]), bitcast<f32>(table[i + 2u]));
+    let to = dot(luma, vec3<f32>(src[i], src[i + 1u], src[i + 2u]));
+    let from_ = dot(luma, colour);
+    var scale = 1.0;
+    if (from_ > 0.0) {
+        scale = clamp(to / from_, bitcast<f32>(pu(2u)), bitcast<f32>(pu(3u)));
+    }
+    let out = colour * scale + vec3<f32>(to - from_ * scale);
+    dst[i] = out.x;
+    dst[i + 1u] = out.y;
+    dst[i + 2u] = out.z;
+}

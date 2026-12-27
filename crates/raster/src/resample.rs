@@ -10,6 +10,11 @@
 //!   Ordinary texture stays under the limit and keeps the whole filter;
 //! - the result stays within the range of the samples up to one output pixel away, so a hard edge neither
 //!   overshoots nor undershoots.
+//!
+//! It sharpens brightness only. What keeps the finest detail keeps the finest noise, and a photo's colour noise shrunk with
+//! it showed as red and blue specks in smooth skies that Mitchell averages away, while the eye reads next to no detail from
+//! colour at that size. So [`resize`] takes the colour of an RGB picture from [`Filter::Bilinear`] (a tent as wide as the
+//! reduction, without lobes, so without coloured rims either) and lays it on ([`Pixel::with_colour_of`]).
 
 use std::ops::Range;
 
@@ -21,7 +26,7 @@ pub enum Filter {
     Bilinear,
     Mitchell,
     Lanczos3,
-    /// Lanczos-3 without its rims at hard edges and round lights (see the module docs).
+    /// Lanczos-3 without its rims at hard edges and round lights, for brightness; colour is averaged (see the module docs).
     Lanczos3Held,
 }
 
@@ -137,6 +142,24 @@ pub trait Pixel: Copy + Default + Send + Sync {
     fn madd(self, o: Self, w: f32) -> Self;
     /// `f` of the two pixels' values, channel by channel.
     fn zip(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self;
+    /// This pixel's brightness with the colour of another; itself where a pixel has no colour.
+    fn with_colour_of(self, _colour: Self) -> Self {
+        self
+    }
+}
+
+/// How far [`Pixel::with_colour_of`] scales a colour to its new brightness; the rest is added as grey, so a colour of next to
+/// no brightness (noise round black) isn't multiplied up.
+pub const COLOUR_SCALE: (f32, f32) = (0.5, 2.0);
+
+/// Linear Rec.2020 `p` with the colour of `colour`: `colour` scaled, then moved, to the brightness of `p`.
+#[inline]
+fn colour_on(p: [f32; 3], colour: [f32; 3]) -> [f32; 3] {
+    let luma = |p: [f32; 3]| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2];
+    let (to, from) = (luma(p), luma(colour));
+    let scale = if from > 0.0 { (to / from).clamp(COLOUR_SCALE.0, COLOUR_SCALE.1) } else { 1.0 };
+    let grey = to - from * scale;
+    colour.map(|v| v * scale + grey)
 }
 
 impl Pixel for f32 {
@@ -165,6 +188,10 @@ impl Pixel for [f32; 3] {
     fn zip(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self {
         [f(self[0], o[0]), f(self[1], o[1]), f(self[2], o[2])]
     }
+    #[inline]
+    fn with_colour_of(self, colour: Self) -> Self {
+        colour_on(self, colour)
+    }
 }
 
 impl Pixel for [f32; 4] {
@@ -179,6 +206,11 @@ impl Pixel for [f32; 4] {
     fn zip(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self {
         [f(self[0], o[0]), f(self[1], o[1]), f(self[2], o[2]), f(self[3], o[3])]
     }
+    #[inline]
+    fn with_colour_of(self, colour: Self) -> Self {
+        let [r, g, b] = colour_on([self[0], self[1], self[2]], [colour[0], colour[1], colour[2]]);
+        [r, g, b, self[3]]
+    }
 }
 
 /// Resize to `w × h` (separable; horizontal pass then vertical pass, or the other way round when
@@ -189,6 +221,20 @@ pub fn resize<T: Pixel>(img: &Image<T>, w: usize, h: usize, filter: Filter) -> I
     if img.width == w && img.height == h {
         return img.clone();
     }
+    let mut out = passes(img, w, h, filter);
+    if filter == Filter::Lanczos3Held {
+        let colour = passes(img, w, h, Filter::Bilinear);
+        par_rows(&mut out.data, w, |y, row| {
+            for (o, c) in row.iter_mut().zip(colour.row(y)) {
+                *o = o.with_colour_of(*c);
+            }
+        });
+    }
+    out
+}
+
+/// The two passes of [`resize`], every channel with `filter`.
+fn passes<T: Pixel>(img: &Image<T>, w: usize, h: usize, filter: Filter) -> Image<T> {
     if w.saturating_mul(img.height) > img.width.saturating_mul(h).saturating_mul(4) {
         return horizontal(&vertical(img, h, filter), w, filter);
     }
@@ -469,6 +515,64 @@ mod tests {
         for n in [300, 240, 97] {
             let (a, b) = (horizontal(&img, n, Filter::Lanczos3Held), vertical(&turned, n, Filter::Lanczos3Held));
             assert!((0..img.height).all(|y| (0..n).all(|x| a.get(x, y) == b.get(y, x))), "{n}");
+        }
+    }
+
+    /// A flat colour with sensor-like noise of its own in every channel, and the spread of colour (each channel less the
+    /// luminance) and of luminance it is shrunk with.
+    fn noise_after(w: usize, h: usize, filter: Filter) -> (f64, f64) {
+        let noise = |x: usize, y: usize, c: usize| {
+            let mut n = (x as u32).wrapping_mul(0x9e37_79b9) ^ (y as u32).wrapping_mul(0x85eb_ca6b) ^ (c as u32 + 1).wrapping_mul(0xc2b2_ae35);
+            n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
+            n = (n ^ (n >> 12)).wrapping_mul(0x297a_2d39);
+            (n ^ (n >> 15)) as f32 / u32::MAX as f32 - 0.5
+        };
+        let base = [0.02f32, 0.03, 0.08];
+        let img = Image::from_fn(480, 360, |x, y| std::array::from_fn(|c| base[c] + 0.03 * noise(x, y, c)));
+        let r = resize(&img, w, h, filter);
+        let spread = |v: Vec<f64>| {
+            let mean = v.iter().sum::<f64>() / v.len() as f64;
+            (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+        };
+        let y = |p: &[f32; 3]| f64::from(0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2]);
+        let colour = (0..3).map(|c| spread(r.data.iter().map(|p| f64::from(p[c]) - y(p)).collect())).sum();
+        (colour, spread(r.data.iter().map(y).collect()))
+    }
+
+    /// The sharp filter's lobes keep more of the finest detail, and of the noise: colour noise is no detail, so none of it
+    /// is kept that Mitchell would have averaged away.
+    #[test]
+    fn held_lanczos_sharpens_brightness_not_colour_noise() {
+        for (w, h) in [(430, 322), (335, 251), (240, 180), (120, 90)] {
+            let ((soft, soft_y), (held, held_y)) = (noise_after(w, h, Filter::Mitchell), noise_after(w, h, Filter::Lanczos3Held));
+            assert!(held <= soft, "{w}x{h}: colour noise {held} against Mitchell's {soft}");
+            assert!(held_y > 1.1 * soft_y, "{w}x{h}: brightness is still the sharp filter's: {held_y} against {soft_y}");
+        }
+    }
+
+    /// The colour comes from a filter with no lobes, so a coloured lamp leaves no tint of its opposite beside it.
+    #[test]
+    fn held_lanczos_draws_no_coloured_rim_round_a_coloured_light() {
+        let wall = [0.03f32; 3];
+        let lit = |x: usize, y: usize| (30..42).contains(&(x % 60)) && (20..33).contains(&(y % 60));
+        let img = Image::from_fn(480, 360, |x, y| if lit(x, y) { [20.0, 0.5, 0.1] } else { wall });
+        for (w, h) in [(430, 322), (240, 180), (120, 90)] {
+            let r = resize(&img, w, h, Filter::Lanczos3Held);
+            assert!(r.data.iter().all(|p| p[0] > 0.999 * p[1] && p[0] > 0.999 * p[2] && p.iter().all(|v| v.is_finite())), "{w}x{h}");
+        }
+    }
+
+    /// What the colour is laid on keeps its own brightness, at any brightness, and no value runs away near black.
+    #[test]
+    fn colour_laid_on_a_pixel_keeps_its_brightness() {
+        let y = |p: [f32; 3]| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2];
+        for sharp in [[0.4f32, 0.2, 0.1], [0.001, 0.002, -0.001], [-0.002, 0.0, 0.001], [30.0, 2.0, 1.0]] {
+            for colour in [[0.1f32, 0.3, 0.2], [0.01, -0.0038, -0.0008], [0.0, 0.0, 0.0], [-0.01, 0.001, 0.01]] {
+                let p = sharp.with_colour_of(colour);
+                assert!((y(p) - y(sharp)).abs() <= 1e-5 * (1.0 + y(sharp).abs()), "{sharp:?} {colour:?}: {p:?}");
+                let most = colour.iter().chain(&sharp).fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(p.iter().all(|v| v.abs() <= 4.0 * most), "{sharp:?} {colour:?}: {p:?}");
+            }
         }
     }
 

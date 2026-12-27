@@ -497,6 +497,20 @@ pub(crate) fn resize(cx: &mut Cx<'_>, src: &Buf, (sw, sh): (usize, usize), (dw, 
     if (sw, sh) == (dw, dh) {
         return cx.copy(src);
     }
+    let sharp = passes(cx, src, (sw, sh), (dw, dh), nc, filter);
+    if filter != Filter::Lanczos3Held || nc != 3 {
+        return sharp;
+    }
+    let colour = passes(cx, src, (sw, sh), (dw, dh), nc, Filter::Bilinear);
+    let out = cx.gpu.buffer(dw * dh * nc);
+    let (least, most) = lightcraft_raster::resample::COLOUR_SCALE;
+    let p = [dw as u32, dh as u32, least.to_bits(), most.to_bits()];
+    cx.run("resize_colour", &p, &[Some(&sharp), Some(&colour), Some(&out)], groups2(dw, dh, [16, 16]));
+    out
+}
+
+/// The two passes of [`resize`], every channel with `filter`.
+fn passes(cx: &mut Cx<'_>, src: &Buf, (sw, sh): (usize, usize), (dw, dh): (usize, usize), nc: usize, filter: Filter) -> Buf {
     let held = filter == Filter::Lanczos3Held;
     let table = |src: usize, dst: usize| if held { held_taps(src, dst) } else { taps(src, dst, filter) };
     let (across, down) = if held { ("resize_held_h", "resize_held_v") } else { ("resize_h", "resize_v") };

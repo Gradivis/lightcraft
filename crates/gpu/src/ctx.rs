@@ -40,7 +40,7 @@ const MODULES: &[Module] = &[
     Module {
         src: include_str!("wgsl/resize.wgsl"),
         bindings: &[("src", false, "f32"), ("table", false, "u32"), ("dst", true, "f32")],
-        entries: &["resize_h", "resize_v", "resize_held_h", "resize_held_v"],
+        entries: &["resize_h", "resize_v", "resize_held_h", "resize_held_v", "resize_colour"],
     },
     Module {
         src: include_str!("wgsl/map.wgsl"),
