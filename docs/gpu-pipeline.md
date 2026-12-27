@@ -17,7 +17,8 @@ Point Color compares the colour round each pixel, not the pixel alone, so noise 
 change (`lightcraft_pipeline::point_guide`, issue #7058). With samples set, the `finish` stage runs
 twice in a kernel of its own (`main_guided`): a `GUIDE_PASS` writes OkLab after the colour mixer, `gaussian` and `guide_k` make the guide from
 it, placed after the mask planes in the `masks` buffer, and the second pass reads the samples' weights
-there. Without samples nothing changes: one pass, the same pixels.
+there. Without samples nothing changes: one pass, the same pixels. A view keeps the guide between renders (see "Stage
+cache" below).
 
 Warped geometry uses a CPU-computed coverage bit mask for the source boundary.
 The CPU reference evaluates that boundary in double precision; GPU float
@@ -269,6 +270,14 @@ walks the drive.
   values. The same holds for a linear or radial gradient under a lens or perspective warp, which the CPU draws. Only a render that succeeded leaves its planes, only those it used, at most 128 MiB per output size. Auto
   Mask, range and AI parts are drawn for every render. `brush_plane_counts` says how many were drawn and reused
   (`tests/it/brush_planes.rs`; with `LIGHTCRAFT_GPU_REQUIRED` set these tests fail without a GPU instead of skipping).
+- Point Color's guide (`PointGuide`, 12 bytes per pixel) stays with the stages too: the samples act on it, so none of their
+  sliders, nor anything after them (Vibrance, Saturation, grading, a mask's Saturation, Hue and Colour, vignette, grain, the
+  output space), makes it again. It is reused only when everything the guide pass reads is the same: the very buffers of the
+  linear image and the spatial planes, the masks and mattes, and the whole parameter block and its tables but for
+  `params::AFTER_GUIDE`, a list a test holds against the WGSL: a field the pass reads may not be on it. A new field is
+  part of the key until it is listed. Only the last finished render's is kept, up to 288 MiB (24 Mpx) per output size, and
+  none for a render without stages (an export) or a float one. `point_guide_counts` says how many were made and reused
+  (`tests/it/point_guide.rs`).
 - One command encoder per render; the only mid-render readback is the airlight samples (dehaze, when
   the dark channel is recomputed). Dropped buffers are recycled (exact size, ≤ 2 GB pool) once the
   thread that dropped them has submitted — allocating and zero-filling fresh 100–300 MB buffers

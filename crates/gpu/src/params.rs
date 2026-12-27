@@ -3,7 +3,7 @@
 
 use lightcraft_develop::VignetteStyle;
 use lightcraft_pipeline::colorops::POINT_WORDS;
-use lightcraft_pipeline::finish::{FinishParams, GrainModel, MASK_TERMS, srgb_lut};
+use lightcraft_pipeline::finish::{FinishParams, GrainModel, MASK_SUMS, MASK_TERMS, srgb_lut};
 
 use crate::ctx::{FailKind, fail};
 
@@ -181,6 +181,71 @@ const FIELDS: &[(&str, usize)] = &[
     ("TONE2_LO", 1),
     ("TONE2_HI", 1),
 ];
+
+/// The fields only what comes after Point Color's guide reads (`finish.wgsl`, past `F_GUIDE_PASS`). A field missing here makes a guide again for nothing; one too many would keep a stale one, which
+/// `the_guide_pass_reads_no_field_said_to_come_after_it` refuses.
+const AFTER_GUIDE: &[&str] = &[
+    "OPS_IDENTITY",
+    "VIBRANCE",
+    "SATURATION",
+    "NPC",
+    "PC",
+    "BW",
+    "BW_MIX",
+    "GRADING",
+    "WHEELS",
+    "BLENDING",
+    "BALANCE",
+    "SKIN",
+    "VIG",
+    "VIG_AMOUNT",
+    "VIG_START",
+    "VIG_WIDTH",
+    "VIG_ASPECT_MIX",
+    "VIG_POWER",
+    "VIG_HL",
+    "VIG_STYLE",
+    "GRAIN",
+    "GRAIN_MODEL",
+    "GRAIN_K",
+    "GRAIN_FOOT",
+    "GRAIN_SAT",
+    "GRAIN_AMT",
+    "GRAIN_SC",
+    "GRAIN_ROUGH",
+    "GRAIN_SEED",
+    "GRAIN_AFF",
+    "OUT_M",
+    "OUT_Y",
+    "OUT_TRC",
+    "OUT_GAMMA",
+];
+
+/// The terms of a mask ([`mask_terms`](lightcraft_pipeline::finish::mask_terms)) that act after it: saturation, hue and the
+/// colour overlay.
+const TERMS_AFTER_GUIDE: [usize; 6] = [11, 12, MASK_SUMS, MASK_SUMS + 1, MASK_SUMS + 2, MASK_SUMS + 3];
+
+/// What Point Color's guide is made from, of a render's [`finish_block`]: all of it but [`AFTER_GUIDE`], as bits.
+pub fn before_points(p: &[u32], aux: &[f32]) -> (Vec<u32>, Vec<u32>) {
+    let (mut p, mut aux) = (p.to_vec(), bytemuck::cast_slice::<f32, u32>(aux).to_vec());
+    let at = |p: &[u32], name| index(name).and_then(|i| p.get(i)).map_or(0, |v| *v as usize);
+    let (first, masks) = (at(&p, "MASK_OFF"), at(&p, "NMASK"));
+    for m in 0..masks {
+        for k in TERMS_AFTER_GUIDE {
+            if let Some(term) = aux.get_mut(first + m * MASK_TERMS + k) {
+                *term = 0;
+            }
+        }
+    }
+    let mut i = 0;
+    for (name, len) in FIELDS {
+        if AFTER_GUIDE.contains(name) {
+            p.iter_mut().skip(i).take(*len).for_each(|v| *v = 0);
+        }
+        i += len;
+    }
+    (p, aux)
+}
 
 /// `(name, index)` of every field (for the WGSL constants).
 pub fn finish_fields() -> Vec<(&'static str, usize)> {
@@ -523,4 +588,71 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         p.fs("GRAIN_AFF", &[(a * kx) as f32, (b * ky) as f32, (c * kx) as f32, (d * ky) as f32, (e * kx) as f32, (f * ky) as f32]);
     }
     (p.0, aux)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names after `prefix` in `text`: `F_` gives the fields it reads.
+    fn names<'a>(text: &'a str, prefix: &str) -> Vec<&'a str> {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter_map(|word| word.strip_prefix(prefix)).collect()
+    }
+
+    /// A kept guide is found by the fields not in [`AFTER_GUIDE`]: the kernel must read none of those before it writes what
+    /// the guide is made of, itself or in a function it calls by then.
+    #[test]
+    fn the_guide_pass_reads_no_field_said_to_come_after_it() {
+        let src: String = include_str!("wgsl/finish.wgsl").lines().map(|l| l.split("//").next().unwrap_or_default().to_string() + "\n").collect();
+        let functions: Vec<(&str, &str)> = src.split("\nfn ").skip(1).filter_map(|f| f.split_once('(')).collect();
+        let body = |name: &str| functions.iter().find(|f| f.0 == name).map(|f| f.1);
+        let (before, after) = body("finish").and_then(|f| f.split_once("pu(F_GUIDE_PASS)")).expect("the guide's pass");
+        let written = after.split_once("return;").expect("its end").0;
+        let mut reached = vec![before, written];
+        let mut called: Vec<&str> = Vec::new();
+        while let Some(text) = reached.pop() {
+            for name in names(text, "F_") {
+                assert!(index(name).is_some(), "{name}");
+                assert!(!AFTER_GUIDE.contains(&name), "{name} is read before the guide");
+            }
+            for name in names(text, "") {
+                if let Some(f) = body(name).filter(|_| !called.contains(&name)) {
+                    called.push(name);
+                    reached.push(f);
+                }
+            }
+        }
+        assert!(called.contains(&"mixed") && called.contains(&"curve_stage") && !called.contains(&"color_ops"), "{called:?}");
+    }
+
+    /// Every other word tells two guides apart, and every table's.
+    #[test]
+    fn a_guide_is_told_by_every_other_field_and_table() {
+        let p = vec![0; FIELDS.iter().map(|f| f.1).sum()];
+        let aux = vec![0.0; 64];
+        let plain = before_points(&p, &aux);
+        let mut i = 0;
+        for (name, len) in FIELDS {
+            for k in i..i + len {
+                let mut other = p.clone();
+                other[k] = 1;
+                assert_eq!(before_points(&other, &aux) == plain, AFTER_GUIDE.contains(name), "{name}, word {}", k - i);
+            }
+            i += len;
+        }
+        // two masks' terms from word 10 on
+        let mut masked = p;
+        masked[index("NMASK").expect("a field")] = 2;
+        masked[index("MASK_OFF").expect("a field")] = 10;
+        let plain = before_points(&masked, &aux);
+        for k in 0..aux.len() {
+            let mut other = aux.clone();
+            other[k] = 1.0;
+            let after = (10..10 + 2 * MASK_TERMS).contains(&k) && TERMS_AFTER_GUIDE.contains(&((k - 10) % MASK_TERMS));
+            assert_eq!(before_points(&masked, &other) == plain, after, "table word {k}");
+        }
+        for name in AFTER_GUIDE {
+            assert!(FIELDS.iter().any(|f| f.0 == *name), "{name}");
+        }
+    }
 }

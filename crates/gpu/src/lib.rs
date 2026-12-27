@@ -639,6 +639,21 @@ pub fn brush_plane_counts(stages: &StageCache) -> (u64, u64) {
     }
 }
 
+/// How many Point Color guides (the colours its samples compare each pixel by) a view's GPU renders made to keep and how many
+/// they reused from an earlier render, `(made, reused)`, since its stages were made (a diagnostic). One that is not kept, for
+/// a float render or a picture too large, counts in neither.
+pub fn point_guide_counts(stages: &StageCache) -> (u64, u64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stages.peek_extension::<GpuStages>().map(|g| g.guide_counts()).unwrap_or_default()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = stages;
+        (0, 0)
+    }
+}
+
 /// Render `src` with `s` on the GPU, reusing the device-resident stages kept with `stages` (the
 /// view's CPU stage cache). `None`: render on the CPU instead. [`try_render`] also says why.
 pub fn render(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest, stages: Option<&StageCache>) -> Option<Rendered> {
