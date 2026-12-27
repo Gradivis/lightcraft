@@ -128,6 +128,27 @@ fn sharp_downscale_keeps_detail() {
     assert_eq!(a.data, b.data, "no resize, no difference");
 }
 
+/// A sharp downscale keeps the dark side of a lamp's edge as it is without the lamp: Lanczos-3 in scene-linear light
+/// drew a black rim there.
+#[test]
+fn sharp_downscale_draws_no_rim_round_a_lamp() {
+    use crate::Downscale;
+    let info = SourceInfo { raw: true, ..Default::default() };
+    // lamps of 24 source pixels, 6 stops over the wall behind them
+    let lit = |x: usize, y: usize| x % 100 < 24 && y % 100 < 24;
+    let src = Rgb32f::from_fn(1200, 800, |x, y| if lit(x, y) { [6.0; 3] } else { [0.09; 3] });
+    let wall = Rgb32f::filled(1200, 800, [0.09; 3]);
+    for edge in [1000, 600, 300] {
+        let req = RenderRequest { downscale: Downscale::Sharp, ..RenderRequest::fit(edge, edge) };
+        let mut s = DevelopSettings::default();
+        s.detail.sharpen_amount = 0.0;
+        let [lamps, plain] = [&src, &wall].map(|i| render(i, &info, &s, &req).image);
+        let level = plain.data[plain.data.len() / 2][1];
+        let darkest = lamps.data.iter().map(|p| p[1]).min().unwrap();
+        assert!(level > 30 && darkest + 2 >= level, "{edge}: {darkest} beside the lamps, the wall {level}");
+    }
+}
+
 #[test]
 fn resolution_independence_of_local_contrast() {
     // Clarity at two preview sizes should give similar results after downscaling.

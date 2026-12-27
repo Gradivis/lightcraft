@@ -49,3 +49,73 @@ fn resize_v(@builtin(global_invocation_id) g: vec3<u32>) {
         dst[(y * w + x) * nc + c] = acc;
     }
 }
+
+// `Filter::Lanczos3Held` (`resample::held`): table[5i..5i+5] = (first source index, tap count, weight offset, first and
+// end tap of those within one output pixel). P: as above, then the lobes' limit (f32 bits).
+fn lobe_tap(s: f32, mean: f32) -> f32 {
+    let limit = max(mean, mean * bitcast<f32>(pu(4u)));
+    if (s <= limit) {
+        return s;
+    }
+    if (mean > 0.0) {
+        return mean + (limit - mean) * (limit / s);
+    }
+    return mean;
+}
+
+// `at`: the first tap in `src`; `stride`: from one tap to the next.
+fn held(entry: u32, at: u32, stride: u32) -> f32 {
+    let cnt = table[entry + 1u];
+    let off = table[entry + 2u];
+    let first = table[entry + 3u];
+    let end = table[entry + 4u];
+    var lo = src[at + first * stride];
+    var hi = lo;
+    var acc = 0.0;
+    var sum = 0.0;
+    for (var k = first; k < end; k++) {
+        let s = src[at + k * stride];
+        let w = bitcast<f32>(table[off + k]);
+        lo = min(lo, s);
+        hi = max(hi, s);
+        acc = acc + s * w;
+        sum = sum + w;
+    }
+    let mean = acc / sum;
+    for (var k = 0u; k < first; k++) {
+        acc = acc + lobe_tap(src[at + k * stride], mean) * bitcast<f32>(table[off + k]);
+    }
+    for (var k = end; k < cnt; k++) {
+        acc = acc + lobe_tap(src[at + k * stride], mean) * bitcast<f32>(table[off + k]);
+    }
+    return min(max(acc, lo), hi);
+}
+
+@compute @workgroup_size(16, 16)
+fn resize_held_h(@builtin(global_invocation_id) g: vec3<u32>) {
+    let sw = pu(0u);
+    let h = pu(1u);
+    let dw = pu(2u);
+    let nc = pu(3u);
+    if (g.x >= dw || g.y >= h) {
+        return;
+    }
+    let entry = 5u * g.x;
+    for (var c = 0u; c < nc; c++) {
+        dst[(g.y * dw + g.x) * nc + c] = held(entry, (g.y * sw + table[entry]) * nc + c, nc);
+    }
+}
+
+@compute @workgroup_size(16, 16)
+fn resize_held_v(@builtin(global_invocation_id) g: vec3<u32>) {
+    let w = pu(0u);
+    let dh = pu(2u);
+    let nc = pu(3u);
+    if (g.x >= w || g.y >= dh) {
+        return;
+    }
+    let entry = 5u * g.y;
+    for (var c = 0u; c < nc; c++) {
+        dst[(g.y * w + g.x) * nc + c] = held(entry, (table[entry] * w + g.x) * nc + c, w * nc);
+    }
+}

@@ -330,8 +330,10 @@ impl Frame {
         // the larger of the two axes' reductions: the prefilter then takes every axis at least as small
         // as its output needs, so the bilinear pass after it never minifies (and aliases) either one
         let k = (crop_px.width() / w as f64).max(crop_px.height() / h as f64);
-        // Sharp exports use their selected filter for every downscale; keep smooth previews' threshold.
-        let threshold = if self.downscale == Filter::Lanczos3 { 1.0 } else { 1.25 };
+        // Sharp exports use their selected filter for every downscale; keep smooth previews' threshold. (A crop's
+        // size rounded to whole pixels, less than one off, is no downscale: a full-size export is not resampled twice.)
+        let sharp = matches!(self.downscale, Filter::Lanczos3 | Filter::Lanczos3Held);
+        let threshold = if sharp { 1.0 + 1.0 / w.min(h).max(1) as f64 } else { 1.25 };
         let prefilter = (k > threshold).then(|| (((ow as f64 / k).round() as usize).max(1), ((oh as f64 / k).round() as usize).max(1)));
         let (bw, bh) = prefilter.unwrap_or((ow, oh));
         let (sx, sy) = (bw as f64 / ow as f64, bh as f64 / oh as f64);
@@ -618,10 +620,10 @@ mod tests {
     #[test]
     fn sharp_downscale_filters_mild_reductions_and_native_size_stays_identical() {
         let src = Rgb32f::from_fn(100, 100, |x, y| [((x + y) % 2) as f32; 3]);
-        for filter in [Filter::Mitchell, Filter::Lanczos3] {
+        for filter in [Filter::Mitchell, Filter::Lanczos3Held] {
             let mut f = Frame::new(100, 100, &DevelopSettings::default(), true);
             f.downscale = filter;
-            let edge = if filter == Filter::Lanczos3 { 90 } else { 70 };
+            let edge = if filter == Filter::Lanczos3Held { 90 } else { 70 };
             assert_eq!(f.sample_plan(100, 100, edge, edge).prefilter, Some((edge, edge)));
             assert_eq!(f.sample(&src, edge, edge).data, resize(&src, edge, edge, filter).data);
             if filter == Filter::Mitchell {
@@ -631,6 +633,19 @@ mod tests {
             assert_eq!(f.sample(&src, 100, 100).data, src.data);
             assert_eq!(f.sample_plan(100, 100, 110, 110).prefilter, None);
         }
+    }
+
+    #[test]
+    fn a_full_size_crop_rounded_to_whole_pixels_is_no_downscale() {
+        let mut s = DevelopSettings::default();
+        s.crop.geometry.rect = Rect::new(0.1003, 0.2, 0.7001, 0.6004);
+        let mut f = Frame::new(6000, 4000, &s, true);
+        f.downscale = Filter::Lanczos3Held;
+        // 3598.8 x 1601.6 source pixels
+        for (w, h) in [(3599, 1602), (3598, 1601)] {
+            assert_eq!(f.sample_plan(6000, 4000, w, h).prefilter, None, "{w}x{h}");
+        }
+        assert!(f.sample_plan(6000, 4000, 3500, 1558).prefilter.is_some());
     }
 
     #[test]
