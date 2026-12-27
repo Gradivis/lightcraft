@@ -1145,6 +1145,69 @@ fn embedded_lens_perspective_edges_match() {
     check("embedded lens rotated", &src, &info, &s, &RenderRequest::fit(700, 700));
 }
 
+/// A dim colour with sensor-like noise of its own in every channel, `signal` times as strong as the noise and pushed to where it
+/// is seen: a quarter of the samples are below zero at 0.7, half at 0.
+fn colour_noise(signal: f32) -> Arc<Rgb32f> {
+    let even = |x: usize, y: usize, c: usize| {
+        let mut n = (x as u32).wrapping_mul(0x9e37_79b9) ^ (y as u32).wrapping_mul(0x85eb_ca6b) ^ (c as u32 + 1).wrapping_mul(0xc2b2_ae35);
+        n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
+        n = (n ^ (n >> 12)).wrapping_mul(0x297a_2d39);
+        (n ^ (n >> 15)) as f32 / u32::MAX as f32 - 0.5
+    };
+    // (three even ones added up: near enough normal, of spread a half)
+    Arc::new(Rgb32f::from_fn(720, 480, |x, y| {
+        std::array::from_fn(|c| 0.04 * (signal * [0.8, 1.0, 1.7][c] + 2.0 * (0..3).map(|k| even(x, y, c + 3 * k)).sum::<f32>()))
+    }))
+}
+
+/// No noise reduction or sharpening of its own: the downscale's noise as it is.
+fn plain() -> DevelopSettings {
+    let mut s = DevelopSettings::default();
+    (s.detail.nr_color, s.detail.nr_luminance, s.detail.sharpen_amount) = (0.0, 0.0, 0.0);
+    s
+}
+
+/// Coloured noise from black up in an export's downscale of a whole picture, where the colour comes from its own filter.
+#[test]
+fn sharp_downscale_of_colour_noise_matches_cpu() {
+    if !gpu() {
+        return;
+    }
+    let raw = SourceInfo { raw: true, ..Default::default() };
+    for signal in [0.0, 0.5, 1.0, 2.0, 8.0] {
+        let src = colour_noise(signal);
+        for edge in [645, 360, 180] {
+            let req = RenderRequest { downscale: lightcraft_pipeline::Downscale::Sharp, ..RenderRequest::fit(edge, edge) };
+            check(&format!("colour noise, signal {signal}, sharp {edge}"), &src, &raw, &plain(), &req);
+        }
+    }
+}
+
+/// The device's own downscale leaves no more colour noise than its Mitchell does, and more brightness.
+#[test]
+fn a_sharp_downscale_on_the_gpu_keeps_colour_noise_down() {
+    if !gpu() {
+        return;
+    }
+    let raw = SourceInfo { raw: true, ..Default::default() };
+    let src = colour_noise(8.0);
+    use lightcraft_pipeline::Downscale;
+    for edge in [645, 360, 180] {
+        let [soft, sharp] = [Downscale::Smooth, Downscale::Sharp].map(|downscale| {
+            let req = RenderRequest { downscale, ..RenderRequest::fit(edge, edge) };
+            let image = lightcraft_gpu::try_render(&src, &raw, &plain(), &req, None).expect("gpu").image;
+            let spread = |of: &dyn Fn(&[u8; 4]) -> f64| {
+                let mean = image.data.iter().map(of).sum::<f64>() / image.data.len() as f64;
+                (image.data.iter().map(|p| (of(p) - mean).powi(2)).sum::<f64>() / image.data.len() as f64).sqrt()
+            };
+            let light = |p: &[u8; 4]| 0.2627 * f64::from(p[0]) + 0.678 * f64::from(p[1]) + 0.0593 * f64::from(p[2]);
+            (spread(&|p| f64::from(p[0]) - f64::from(p[1])), spread(&light))
+        });
+        eprintln!("GPU at {edge}: colour noise {:.3} of Mitchell's, brightness {:.3}", sharp.0 / soft.0, sharp.1 / soft.1);
+        assert!(sharp.0 <= 1.03 * soft.0 && sharp.1 > 1.05 * soft.1, "{edge}: {sharp:?} against {soft:?}");
+    }
+}
+
 #[test]
 fn cached_renders_match_uncached() {
     if !gpu() {
