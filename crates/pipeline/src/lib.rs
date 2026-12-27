@@ -1359,6 +1359,14 @@ fn render_impl(
     Rendered { image, histogram, deep: None }
 }
 
+/// The pixels of `plan`'s render a colour is read from at normalized photo point `pos`: the 3 × 3 round it, the
+/// nearest ones where some are outside.
+pub(crate) fn footprint(plan: &Plan<'_>, pos: lightcraft_geom::Point) -> [usize; 9] {
+    let q = plan.frame.norm_to_out(plan.w, plan.h).apply(pos);
+    let along = |v: f64, d: usize, n: usize| (v.floor() + d as f64 - 1.0).clamp(0.0, (n - 1) as f64) as usize;
+    std::array::from_fn(|i| along(q.y, i / 3, plan.h) * plan.w + along(q.x, i % 3, plan.w))
+}
+
 /// The colour a colour-range mask would sample at normalized image point `p` (OkLab of the
 /// exposed scene colours, as [`MaskShape::ColorRange`](lightcraft_develop::MaskShape) compares
 /// them), averaged over 3 × 3 pixels of a render fitting `req`. `None` outside the image.

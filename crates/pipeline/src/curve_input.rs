@@ -99,20 +99,58 @@ pub fn render(
     Ok(crate::render_impl(crate::Src::Shared(src), info, settings, &request, cache, Some(input)))
 }
 
-pub(crate) fn finish(
+/// What the selected curve reads at a point of the photo: see [`sample_at`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveSample {
+    /// Encoded RGB, the red, green and blue curves' input.
+    pub rgb: [f32; 3],
+    /// Its luminance as [`render`]'s histogram weighs it, for the parametric and master curves.
+    pub luma: f32,
+}
+
+/// The mean of [`render`]'s samples, before quantization, over 3×3 pixels at normalized photo point `pos`
+/// of a render fitting `req`. Unlike there, `req`'s size and window are used as they are: a window develops
+/// only a piece of that render, which has to hold `pos` and the neighbours the spatial stages read around it.
+/// With `cache`, the frame's noise is measured once for every point read.
+pub fn sample_at(
+    src: &Arc<Rgb32f>,
+    info: &SourceInfo,
+    settings: &DevelopSettings,
+    req: &RenderRequest,
+    cache: Option<&StageCache>,
+    pos: lightcraft_geom::Point,
+    input: CurveInput,
+) -> Result<CurveSample, String> {
+    let effective = settings.effective();
+    let rendition = crate::settings_for(&effective, req);
+    crate::check_brush_budget(src, info, &rendition, req)?;
+    let plan = crate::plan(src, info, &rendition, req);
+    let p = crate::prepare_cpu(&crate::Src::Shared(src), info, &plan, req, cache, &mut None);
+    let (fp, weights) = params(&p, &plan.settings, &plan.frame, info, req, input);
+    let pixels = crate::finish::finish_with(&p, &fp, false, crate::finish::Stop::Curve, |_, _, e| e);
+    let mut rgb = [0.0; 3];
+    for i in crate::footprint(&plan, pos) {
+        for k in 0..3 {
+            rgb[k] += pixels[i][k] / 9.0;
+        }
+    }
+    Ok(CurveSample { rgb, luma: rgb[0] * weights[0] + rgb[1] * weights[1] + rgb[2] * weights[2] })
+}
+
+/// The per-pixel stage's parameters with only the curves before `input`, and the luminance weights of its samples.
+fn params(
     p: &crate::Prepared,
     settings: &DevelopSettings,
     frame: &crate::geometry::Frame,
     info: &SourceInfo,
     request: &RenderRequest,
     input: CurveInput,
-) -> Rendered {
-    let (w, h) = (p.img.width, p.img.height);
+) -> (FinishParams, [f32; 3]) {
     let mut fp = FinishParams::new(FinishParamsInput {
         settings,
         frame,
         info,
-        image_size: (w, h),
+        image_size: (p.img.width, p.img.height),
         px_per_long: p.px_per_long,
         air_pre: p.air,
         tone2_key: p.tone2_key,
@@ -130,13 +168,26 @@ pub(crate) fn finish(
     // V18's curves read sRGB-encoded linear ProPhoto after the tone map: sample there, not after the colour tools
     fp.sample_at_curve_stage = settings.process.process() >= Process::V18;
     fp.refine_sat = 1.0;
+    let weights = if fp.sample_at_curve_stage { crate::light_v3::PRO_Y } else { fp.out_luma };
+    (fp, weights)
+}
+
+pub(crate) fn finish(
+    p: &crate::Prepared,
+    settings: &DevelopSettings,
+    frame: &crate::geometry::Frame,
+    info: &SourceInfo,
+    request: &RenderRequest,
+    input: CurveInput,
+) -> Rendered {
+    let (w, h) = (p.img.width, p.img.height);
+    let (fp, weights) = params(p, settings, frame, info, request, input);
     // the samples, and the 8-bit pixels as `finish` dithers them at the same place in the output
     let samples = crate::finish::finish_with(p, &fp, false, crate::finish::Stop::Curve, |x, y, e| {
         let d = crate::finish::bayer_dither_offset(x, y);
         (e, [crate::finish::enc(e[0], d), crate::finish::enc(e[1], d), crate::finish::enc(e[2], d), 255])
     });
     let (samples, data): (Vec<[f32; 3]>, Vec<[u8; 4]>) = samples.into_iter().unzip();
-    let weights = if fp.sample_at_curve_stage { crate::light_v3::PRO_Y } else { fp.out_luma };
     let histogram = of_encoded(&samples, weights);
     let image = Rgba8 { width: w, height: h, data };
     Rendered { image, histogram, deep: None }

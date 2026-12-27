@@ -761,3 +761,75 @@ fn a_kept_noise_measurement_changes_no_render() {
     }
     assert_eq!(cache.noise.measured(), 1);
 }
+
+// ---- Colours read at a point ---------------------------------------------------------------------
+
+/// What Point Color, the Color Mixer and the master curve read at `at`: working-space OkLab twice, encoded RGB.
+fn read_at(src: &std::sync::Arc<Rgb32f>, s: &DevelopSettings, req: &RenderRequest, at: lightcraft_geom::Point) -> [[f32; 3]; 3] {
+    use crate::colorops::{ColorInput, sample_at};
+    use crate::curve_input::{self, CurveInput};
+    let info = SourceInfo::default();
+    let lab = |input| {
+        let [l, c, h] = sample_at(src, &info, s, req, None, at, input).unwrap();
+        [l, c * h.cos(), c * h.sin()]
+    };
+    let curve = curve_input::sample_at(src, &info, s, req, None, at, CurveInput::Master).unwrap();
+    [lab(ColorInput::Point), lab(ColorInput::Mixer), curve.rgb]
+}
+
+fn furthest(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> f32 {
+    a.iter().flatten().zip(b.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+}
+
+// Given edits measured on the whole frame (haze, highlights, noise) or read from wide surroundings, a colour read
+// from a window round the point is the one the whole render has there
+#[test]
+fn a_colour_read_from_a_window_is_the_whole_renders() {
+    use lightcraft_geom::Point;
+    let edits: [&[(&str, f64)]; 8] = [
+        &[],
+        &[("effects.dehaze", 60.0)],
+        &[("effects.clarity", 80.0)],
+        &[("light.shadows", 80.0), ("light.highlights", -80.0)],
+        &[("detail.nrLuminance", 60.0), ("detail.nrColor", 60.0)],
+        &[("light.exposure", 0.7), ("curve.lights", 40.0), ("mixer.blue.hue", 60.0)],
+        &[("optics.distortion", 30.0), ("geometry.vertical", 20.0)],
+        &[("effects.dehaze", 30.0), ("effects.clarity", 40.0), ("light.highlights", -60.0), ("light.shadows", 60.0), ("detail.nrColor", 40.0)],
+    ];
+    let src = std::sync::Arc::new(noisy_scene());
+    for edit in edits {
+        let mut s = DevelopSettings::default();
+        for (id, v) in edit {
+            assert!(controls::set(&mut s, id, *v), "{id}");
+        }
+        let whole = RenderRequest::fit(W, H);
+        let frame = crate::frame_for(&src, &SourceInfo::default(), &s, true);
+        for (x, y) in [(0.021, 0.031), (0.3013, 0.2027), (0.5007, 0.5021), (0.7219, 0.3533), (0.6017, 0.8011), (0.9713, 0.9519)] {
+            let at = Point::new(x, y);
+            let q = frame.norm_to_out(W, H).apply(at);
+            let from = |v: f64| (v.max(0.0) as usize).saturating_sub(128);
+            let window = Some(PixelWindow { x: from(q.x), y: from(q.y), w: 256, h: 256 });
+            let d = furthest(read_at(&src, &s, &whole, at), read_at(&src, &s, &RenderRequest { window, ..whole }, at));
+            assert!(d < 0.003, "{edit:?} at {x}, {y}: {d}");
+        }
+    }
+}
+
+// Given a light smaller than a pixel of the default proxy, a larger render reads its own colour, not its surroundings'
+#[test]
+fn a_small_light_is_read_at_the_size_asked_for() {
+    use crate::colorops::{ColorInput, sample, sample_at};
+    use lightcraft_geom::Point;
+    let (w, h) = (3000, 2000);
+    let (dark, light) = ([0.02, 0.02, 0.02], [0.03, 0.05, 0.6]);
+    let scene = |dot: bool| Rgb32f::from_fn(w, h, |x, y| if !dot || x.abs_diff(1500) < 6 && y.abs_diff(1000) < 6 { light } else { dark });
+    let at = Point::new(0.5, 0.5);
+    let (info, s) = (SourceInfo::default(), DevelopSettings::default());
+    let window = Some(PixelWindow { x: 900, y: 550, w: 256, h: 256 });
+    let req = RenderRequest { window, ..RenderRequest::fit(2048, 2048) };
+    let all_light = sample_at(&std::sync::Arc::new(scene(false)), &info, &s, &req, None, at, ColorInput::Point).unwrap();
+    let dot = sample_at(&std::sync::Arc::new(scene(true)), &info, &s, &req, None, at, ColorInput::Point).unwrap();
+    let proxy = sample(&scene(true), &info, &s, at, ColorInput::Point).unwrap();
+    assert!((dot[1] - all_light[1]).abs() < 0.02 && (dot[0] - all_light[0]).abs() < 0.03, "{dot:?} vs {all_light:?}");
+    assert!(proxy[1] < 0.5 * all_light[1], "the proxy blends it: {proxy:?} vs {all_light:?}");
+}

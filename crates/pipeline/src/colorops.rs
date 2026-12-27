@@ -18,6 +18,9 @@ pub enum ColorInput {
     Bw,
 }
 
+/// Long edge of the proxy [`sample`] reads.
+const SAMPLE_EDGE: usize = 384;
+
 /// OkLCh from mean OkLab over a 3×3 footprint of the SDR proxy, at normalized photo coordinates.
 /// Sample in working space before output gamut mapping, encoding and dithering.
 pub fn sample(
@@ -27,14 +30,41 @@ pub fn sample(
     pos: lightcraft_geom::Point,
     input: ColorInput,
 ) -> Result<[f32; 3], String> {
+    read(&crate::Src::Borrowed(src), info, settings, &crate::RenderRequest::fit(SAMPLE_EDGE, SAMPLE_EDGE), None, pos, input)
+}
+
+/// [`sample`] over 3×3 pixels of a render fitting `req` instead of the proxy, so a detail smaller than
+/// a proxy pixel gives its own colour. `req.window` develops only a piece of that render, which has to
+/// hold `pos` and the neighbours the spatial stages read around it (see [`crate::PixelWindow`]). With `cache`, the
+/// frame's noise is measured once for every point read.
+pub fn sample_at(
+    src: &std::sync::Arc<lightcraft_raster::Rgb32f>,
+    info: &crate::SourceInfo,
+    settings: &DevelopSettings,
+    req: &crate::RenderRequest,
+    cache: Option<&crate::StageCache>,
+    pos: lightcraft_geom::Point,
+    input: ColorInput,
+) -> Result<[f32; 3], String> {
+    read(&crate::Src::Shared(src), info, settings, req, cache, pos, input)
+}
+
+fn read(
+    src: &crate::Src<'_>,
+    info: &crate::SourceInfo,
+    settings: &DevelopSettings,
+    req: &crate::RenderRequest,
+    cache: Option<&crate::StageCache>,
+    pos: lightcraft_geom::Point,
+    input: ColorInput,
+) -> Result<[f32; 3], String> {
     use crate::finish::{FinishParams, FinishParamsInput, Stop, finish_with};
     use lightcraft_color::perceptual::{lab_to_lch, oklab_from_2020};
-    let req = crate::RenderRequest::fit(384, 384);
     let effective = settings.effective();
-    let rendition = crate::settings_for(&effective, &req);
-    crate::check_brush_budget(src, info, &rendition, &req)?;
-    let plan = crate::plan(src, info, &rendition, &req);
-    let p = crate::prepare_cpu(&crate::Src::Borrowed(src), info, &plan, &req, None, &mut None);
+    let rendition = crate::settings_for(&effective, req);
+    crate::check_brush_budget(src.image(), info, &rendition, req)?;
+    let plan = crate::plan(src.image(), info, &rendition, req);
+    let p = crate::prepare_cpu(src, info, &plan, req, cache, &mut None);
     let (w, h) = (plan.w, plan.h);
     let mut fp = FinishParams::new(FinishParamsInput {
         settings: &plan.settings,
@@ -56,27 +86,22 @@ pub fn sample(
         ops.saturation = 0.;
     }
     let pixels = finish_with(&p, &fp, false, Stop::Color(input), |_, _, rgb| rgb);
-    let q = plan.frame.norm_to_out(w, h).apply(pos);
     let mut lab = [0.; 3];
     let mut direction = [0.; 2];
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let x = (q.x.floor() + dx as f64).clamp(0., (w - 1) as f64) as usize;
-            let y = (q.y.floor() + dy as f64).clamp(0., (h - 1) as f64) as usize;
-            let value = pixels[y * w + x];
-            let v = if input == ColorInput::Bw {
-                // The B&W stop carries OkLCh, including hue at zero chroma.
-                let [l, c, h] = value;
-                let (sin, cos) = h.sin_cos();
-                direction[0] += cos;
-                direction[1] += sin;
-                [l, c * cos, c * sin]
-            } else {
-                oklab_from_2020(value)
-            };
-            for i in 0..3 {
-                lab[i] += v[i] / 9.;
-            }
+    for i in crate::footprint(&plan, pos) {
+        let value = pixels[i];
+        let v = if input == ColorInput::Bw {
+            // The B&W stop carries OkLCh, including hue at zero chroma.
+            let [l, c, h] = value;
+            let (sin, cos) = h.sin_cos();
+            direction[0] += cos;
+            direction[1] += sin;
+            [l, c * cos, c * sin]
+        } else {
+            oklab_from_2020(value)
+        };
+        for k in 0..3 {
+            lab[k] += v[k] / 9.;
         }
     }
     let mut lch = lab_to_lch(lab);
