@@ -1544,7 +1544,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4#cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4"
 dependencies = [
  "craft-behavior",
- "craft-docpath 0.1.0 (git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4)",
+ "craft-docpath",
  "craft-host",
  "craft-i18n",
  "craft-platform",
@@ -1567,7 +1567,7 @@ dependencies = [
 [[package]]
 name = "craft-cms"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "md-5",
  "rayon",
@@ -1576,17 +1576,12 @@ dependencies = [
 [[package]]
 name = "craft-codepage"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
-
-[[package]]
-name = "craft-codepage"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4#cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 
 [[package]]
 name = "craft-color"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "serde",
 ]
@@ -1594,7 +1589,7 @@ dependencies = [
 [[package]]
 name = "craft-color-transform"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "craft-cms",
  "craft-color",
@@ -1650,7 +1645,7 @@ dependencies = [
 [[package]]
 name = "craft-crw"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1658,7 +1653,7 @@ dependencies = [
 [[package]]
 name = "craft-dds"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "rayon",
 ]
@@ -1666,7 +1661,7 @@ dependencies = [
 [[package]]
 name = "craft-develop"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "craft-color",
  "craft-color-transform",
@@ -1681,7 +1676,7 @@ dependencies = [
 [[package]]
 name = "craft-develop-model"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "craft-geom",
  "craft-metadata",
@@ -1719,15 +1714,7 @@ dependencies = [
 [[package]]
 name = "craft-docpath"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
-
-[[package]]
-name = "craft-docpath"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4#cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4"
-dependencies = [
- "serde",
-]
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 
 [[package]]
 name = "craft-draw"
@@ -1833,7 +1820,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c6
 [[package]]
 name = "craft-gainmap"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1841,7 +1828,7 @@ dependencies = [
 [[package]]
 name = "craft-geom"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "serde",
 ]
@@ -1849,7 +1836,7 @@ dependencies = [
 [[package]]
 name = "craft-gif"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "gif",
  "image",
@@ -1858,7 +1845,7 @@ dependencies = [
 [[package]]
 name = "craft-heif"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "heic-rs",
  "rayon",
@@ -1880,7 +1867,7 @@ dependencies = [
 [[package]]
 name = "craft-http-url"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 
 [[package]]
 name = "craft-i18n"
@@ -1915,7 +1902,7 @@ dependencies = [
 [[package]]
 name = "craft-image-codecs"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "avif-serialize",
  "craft-dds",
@@ -1964,7 +1951,7 @@ dependencies = [
 [[package]]
 name = "craft-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "rayon",
  "thiserror 2.0.21",
@@ -1973,7 +1960,7 @@ dependencies = [
 [[package]]
 name = "craft-jxl"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "brotli-decompressor 5.0.3",
  "jixel",
@@ -1990,7 +1977,7 @@ dependencies = [
  "craft-i18n",
  "craft-tracked",
  "craft-ui-macros",
- "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4)",
+ "craft-xml",
  "egui",
  "serde",
  "serde_json",
@@ -2013,7 +2000,7 @@ dependencies = [
 [[package]]
 name = "craft-media"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2039,7 +2026,7 @@ dependencies = [
 [[package]]
 name = "craft-metadata"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "brotli-decompressor 6.0.1",
  "chrono",
@@ -2051,10 +2038,10 @@ dependencies = [
 [[package]]
 name = "craft-mime"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "chrono",
- "craft-codepage 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39)",
+ "craft-codepage",
  "encoding_rs",
 ]
 
@@ -2094,18 +2081,10 @@ dependencies = [
 [[package]]
 name = "craft-pdf"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "flate2",
  "roxmltree",
-]
-
-[[package]]
-name = "craft-pdf"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4#cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -2118,7 +2097,7 @@ dependencies = [
  "async-process",
  "craft-appkit",
  "craft-atomic",
- "craft-docpath 0.1.0 (git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4)",
+ "craft-docpath",
  "craft-host",
  "craft-i18n",
  "craft-theme",
@@ -2144,7 +2123,7 @@ dependencies = [
 [[package]]
 name = "craft-plist"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2176,7 +2155,7 @@ dependencies = [
 [[package]]
 name = "craft-psd"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -2200,7 +2179,7 @@ dependencies = [
 [[package]]
 name = "craft-raw"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "chrono",
  "craft-crw",
@@ -2254,19 +2233,19 @@ dependencies = [
 [[package]]
 name = "craft-sniff"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 
 [[package]]
 name = "craft-sqlite"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 
 [[package]]
 name = "craft-svg"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4#cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4"
 dependencies = [
- "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4)",
+ "craft-xml",
  "flate2",
  "kurbo",
  "quick-xml 0.41.0",
@@ -2356,7 +2335,7 @@ dependencies = [
 [[package]]
 name = "craft-tiff"
 version = "0.1.0"
-source = "git+https://github.com/Gradivis/craft-libs?rev=3660840bae2cefa5b0bfbb9b918d17483ff45dc9#3660840bae2cefa5b0bfbb9b918d17483ff45dc9"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2430,7 +2409,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c6
 dependencies = [
  "accesskit",
  "craft-behavior",
- "craft-codepage 0.1.0 (git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4)",
+ "craft-codepage",
  "craft-font-catalog",
  "craft-fonts-build",
  "craft-host",
@@ -2499,7 +2478,7 @@ dependencies = [
  "craft-host",
  "craft-i18n",
  "craft-keymap",
- "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4)",
+ "craft-pdf",
  "craft-theme",
  "craft-ui-macros",
  "craft-ui-panels",
@@ -2612,7 +2591,7 @@ dependencies = [
 [[package]]
 name = "craft-video"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "craft-media",
  "rav1e",
@@ -2674,17 +2653,7 @@ dependencies = [
 [[package]]
 name = "craft-xml"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
-dependencies = [
- "quick-xml 0.41.0",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "craft-xml"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4#cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "quick-xml 0.41.0",
  "serde",
@@ -2694,7 +2663,7 @@ dependencies = [
 [[package]]
 name = "craft-zip"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39#b2d2a1e948c43d95aa769d4f0a06fe6b869edc39"
+source = "git+https://github.com/Gradivis/craft-libs?rev=c3556465578ea909cbe1a8484215dbfb88d42ff1#c3556465578ea909cbe1a8484215dbfb88d42ff1"
 dependencies = [
  "flate2",
  "thiserror 2.0.21",
@@ -5849,12 +5818,12 @@ dependencies = [
  "ab_glyph",
  "chrono",
  "craft-control",
- "craft-docpath 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39)",
+ "craft-docpath",
  "craft-heif",
  "craft-jxl",
  "craft-mime",
  "craft-naming",
- "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39)",
+ "craft-pdf",
  "craft-plist",
  "craft-sqlite",
  "craft-tiff",
@@ -5984,7 +5953,7 @@ dependencies = [
 name = "lightcraft-lensdb"
 version = "0.23.0"
 dependencies = [
- "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b2d2a1e948c43d95aa769d4f0a06fe6b869edc39)",
+ "craft-xml",
  "libc",
  "lightcraft-develop",
  "lightcraft-geom",

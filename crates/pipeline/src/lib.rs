@@ -191,7 +191,7 @@ pub enum Downscale {
     #[default]
     Smooth,
     /// Lanczos-3: keeps the detail a smaller output can hold, as a dedicated downscale does
-    /// (exports, #2970). Its slight overshoot at hard edges stays below the output sharpening's.
+    /// (exports, #2970), held at hard edges and round lights, where plain Lanczos-3 rings.
     Sharp,
 }
 
@@ -199,7 +199,7 @@ impl Downscale {
     pub fn filter(self) -> lightcraft_raster::resample::Filter {
         match self {
             Downscale::Smooth => lightcraft_raster::resample::Filter::Mitchell,
-            Downscale::Sharp => lightcraft_raster::resample::Filter::Lanczos3,
+            Downscale::Sharp => lightcraft_raster::resample::Filter::Lanczos3Held,
         }
     }
 }

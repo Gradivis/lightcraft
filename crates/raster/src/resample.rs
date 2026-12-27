@@ -1,4 +1,17 @@
 //! Separable resampling with precomputed filter weights.
+//!
+//! [`Filter::Lanczos3Held`] is Lanczos-3 for scene-linear pictures. Plain Lanczos-3 has negative lobes, and
+//! in linear light a lamp or the sun is many times brighter than what is next to it: a lobe over it takes
+//! more than the pixel has, which draws a dark rim round the light (Mitchell's weaker lobes do it too, from a
+//! few stops over the surroundings). Two limits per output pixel and channel, in each of the two passes:
+//!
+//! - a tap past one output pixel away (in the lobes) counts in full up to [`LOBE_LIMIT`] times the weighted mean of the
+//!   taps within it; past that it falls back towards the mean, so a light the pixel does not cover hardly changes it.
+//!   Ordinary texture stays under the limit and keeps the whole filter;
+//! - the result stays within the range of the samples up to one output pixel away, so a hard edge neither
+//!   overshoots nor undershoots.
+
+use std::ops::Range;
 
 use crate::{Image, par_rows};
 
@@ -8,6 +21,8 @@ pub enum Filter {
     Bilinear,
     Mitchell,
     Lanczos3,
+    /// Lanczos-3 without its rims at hard edges and round lights (see the module docs).
+    Lanczos3Held,
 }
 
 impl Filter {
@@ -16,7 +31,7 @@ impl Filter {
             Filter::Box => 0.5,
             Filter::Bilinear => 1.0,
             Filter::Mitchell => 2.0,
-            Filter::Lanczos3 => 3.0,
+            Filter::Lanczos3 | Filter::Lanczos3Held => 3.0,
         }
     }
     /// The filter's weight at distance `x` (pixels of the source).
@@ -41,7 +56,7 @@ impl Filter {
                     0.0
                 }
             }
-            Filter::Lanczos3 => {
+            Filter::Lanczos3 | Filter::Lanczos3Held => {
                 if x == 1.0 || x == 2.0 {
                     0.0
                 } else if x < 1e-6 {
@@ -58,7 +73,7 @@ impl Filter {
 }
 
 /// Contributions for each output coordinate: (first source index, weights) — the exact taps
-/// [`resize`] uses (GPU kernels upload these tables).
+/// [`resize`] uses (GPU kernels upload these tables). [`Filter::Lanczos3Held`] also needs [`near_taps`].
 pub fn weights(src: usize, dst: usize, filter: Filter) -> Vec<(usize, Vec<f32>)> {
     let scale = src as f32 / dst as f32;
     let fscale = scale.max(1.0);
@@ -81,10 +96,47 @@ pub fn weights(src: usize, dst: usize, filter: Filter) -> Vec<(usize, Vec<f32>)>
         .collect()
 }
 
+/// How many times the mean of the middle of the kernel a tap of [`Filter::Lanczos3Held`]'s lobes may be and still count in
+/// full. Lower takes detail from contrasty texture, higher leaves more of the rim on it.
+pub const LOBE_LIMIT: f32 = 4.0;
+
+/// The taps up to one output pixel away from each output coordinate, as ranges of its [`weights`]: what holds
+/// [`Filter::Lanczos3Held`].
+pub fn near_taps(src: usize, dst: usize) -> Vec<Range<usize>> {
+    let scale = src as f32 / dst as f32;
+    // (a little over, so that taps exactly one pixel away are in on both sides for every output pixel)
+    let reach = scale.max(1.0) * 1.001;
+    weights(src, dst, Filter::Lanczos3Held)
+        .iter()
+        .enumerate()
+        .map(|(i, (lo, w))| {
+            let center = (i as f32 + 0.5) * scale;
+            let near = |k: &usize| ((lo + k) as f32 + 0.5 - center).abs() <= reach;
+            let first = (0..w.len()).find(near).unwrap_or(0);
+            first..first + (first..w.len()).take_while(near).count()
+        })
+        .collect()
+}
+
+/// What a lobe tap `s` counts as beside near taps of mean `mean`.
+#[inline]
+fn lobe_tap(s: f32, mean: f32) -> f32 {
+    let limit = mean.max(mean * LOBE_LIMIT);
+    if s <= limit {
+        s
+    } else if mean > 0.0 {
+        mean + (limit - mean) * (limit / s)
+    } else {
+        mean
+    }
+}
+
 /// Pixel types that can be resampled (linear combination).
 pub trait Pixel: Copy + Default + Send + Sync {
     fn zero() -> Self;
     fn madd(self, o: Self, w: f32) -> Self;
+    /// `f` of the two pixels' values, channel by channel.
+    fn zip(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self;
 }
 
 impl Pixel for f32 {
@@ -94,6 +146,10 @@ impl Pixel for f32 {
     #[inline]
     fn madd(self, o: Self, w: f32) -> Self {
         self + o * w
+    }
+    #[inline]
+    fn zip(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self {
+        f(self, o)
     }
 }
 
@@ -105,6 +161,10 @@ impl Pixel for [f32; 3] {
     fn madd(self, o: Self, w: f32) -> Self {
         [self[0] + o[0] * w, self[1] + o[1] * w, self[2] + o[2] * w]
     }
+    #[inline]
+    fn zip(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self {
+        [f(self[0], o[0]), f(self[1], o[1]), f(self[2], o[2])]
+    }
 }
 
 impl Pixel for [f32; 4] {
@@ -114,6 +174,10 @@ impl Pixel for [f32; 4] {
     #[inline]
     fn madd(self, o: Self, w: f32) -> Self {
         [self[0] + o[0] * w, self[1] + o[1] * w, self[2] + o[2] * w, self[3] + o[3] * w]
+    }
+    #[inline]
+    fn zip(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self {
+        [f(self[0], o[0]), f(self[1], o[1]), f(self[2], o[2]), f(self[3], o[3])]
     }
 }
 
@@ -135,6 +199,16 @@ pub fn resize<T: Pixel>(img: &Image<T>, w: usize, h: usize, filter: Filter) -> I
 fn horizontal<T: Pixel>(img: &Image<T>, w: usize, filter: Filter) -> Image<T> {
     let wx = weights(img.width, w, filter);
     let mut tmp = Image::<T>::new(w, img.height);
+    if filter == Filter::Lanczos3Held {
+        let nears = near_taps(img.width, w);
+        par_rows(&mut tmp.data, w, |y, row| {
+            let src = img.row(y);
+            for ((o, (lo, ws)), near) in row.iter_mut().zip(&wx).zip(&nears) {
+                *o = held(&src[*lo..*lo + ws.len()], ws, near);
+            }
+        });
+        return tmp;
+    }
     par_rows(&mut tmp.data, w, |y, row| {
         let src = img.row(y);
         for (x, o) in row.iter_mut().enumerate() {
@@ -149,8 +223,60 @@ fn horizontal<T: Pixel>(img: &Image<T>, w: usize, filter: Filter) -> Image<T> {
     tmp
 }
 
+/// One output pixel of [`Filter::Lanczos3Held`] from its taps.
+fn held<T: Pixel>(taps: &[T], ws: &[f32], near: &Range<usize>) -> T {
+    let (mut lo, mut hi) = (taps[near.start], taps[near.start]);
+    let (mut acc, mut sum) = (T::zero(), 0.0);
+    for (&s, wt) in taps[near.clone()].iter().zip(&ws[near.clone()]) {
+        lo = lo.zip(s, f32::min);
+        hi = hi.zip(s, f32::max);
+        acc = acc.madd(s, *wt);
+        sum += wt;
+    }
+    let mean = acc.zip(acc, |v, _| v / sum);
+    for k in (0..near.start).chain(near.end..taps.len()) {
+        acc = acc.madd(taps[k].zip(mean, lobe_tap), ws[k]);
+    }
+    acc.zip(lo, f32::max).zip(hi, f32::min)
+}
+
+/// Each column resampled to `h` tall with [`Filter::Lanczos3Held`]: [`held`], a row of columns at a time.
+fn vertical_held<T: Pixel>(img: &Image<T>, h: usize) -> Image<T> {
+    let w = img.width;
+    let wy = weights(img.height, h, Filter::Lanczos3Held);
+    let nears = near_taps(img.height, h);
+    let mut out = Image::<T>::new(w, h);
+    par_rows(&mut out.data, w, |y, row| {
+        let ((first, ws), near) = (&wy[y], &nears[y]);
+        let mut lo = img.row(first + near.start).to_vec();
+        let mut hi = lo.clone();
+        row.fill(T::zero());
+        for k in near.clone() {
+            for (((o, l), u), s) in row.iter_mut().zip(&mut lo).zip(&mut hi).zip(img.row(first + k)) {
+                *l = l.zip(*s, f32::min);
+                *u = u.zip(*s, f32::max);
+                *o = o.madd(*s, ws[k]);
+            }
+        }
+        let sum: f32 = ws[near.clone()].iter().sum();
+        let mean: Vec<T> = row.iter().map(|o| o.zip(*o, |v, _| v / sum)).collect();
+        for k in (0..near.start).chain(near.end..ws.len()) {
+            for ((o, s), m) in row.iter_mut().zip(img.row(first + k)).zip(&mean) {
+                *o = o.madd(s.zip(*m, lobe_tap), ws[k]);
+            }
+        }
+        for ((o, l), u) in row.iter_mut().zip(&lo).zip(&hi) {
+            *o = o.zip(*l, f32::max).zip(*u, f32::min);
+        }
+    });
+    out
+}
+
 /// Each column resampled to `h` tall.
 fn vertical<T: Pixel>(img: &Image<T>, h: usize, filter: Filter) -> Image<T> {
+    if filter == Filter::Lanczos3Held {
+        return vertical_held(img, h);
+    }
     let w = img.width;
     let wy = weights(img.height, h, filter);
     let mut out = Image::<T>::new(w, h);
@@ -223,6 +349,9 @@ mod tests {
         fn madd(self, o: Self, w: f32) -> Self {
             Self(self.0 + o.0 * w)
         }
+        fn zip(self, o: Self, f: impl Fn(f32, f32) -> f32) -> Self {
+            Self(f(self.0, o.0))
+        }
     }
 
     #[test]
@@ -243,7 +372,7 @@ mod tests {
     #[test]
     fn constant_image_stays_constant() {
         let img = Image::<f32>::filled(37, 21, 0.42);
-        for f in [Filter::Box, Filter::Bilinear, Filter::Mitchell, Filter::Lanczos3] {
+        for f in [Filter::Box, Filter::Bilinear, Filter::Mitchell, Filter::Lanczos3, Filter::Lanczos3Held] {
             for (w, h) in [(10, 7), (80, 40), (37, 21), (1, 1)] {
                 let r = resize(&img, w, h, f);
                 assert!(r.data.iter().all(|v| (v - 0.42).abs() < 1e-5), "{f:?} {w}x{h}");
@@ -262,6 +391,85 @@ mod tests {
         assert_eq!((hh.width, hh.height), (32, 32));
         let m3 = hh.data.iter().sum::<f32>() / hh.len() as f32;
         assert!((mean - m3).abs() < 1e-5);
+    }
+
+    /// Leaves-like texture (within a stop or so) with lamps many times brighter, and the same without them.
+    fn lamps(lamp: f32) -> (Image<[f32; 3]>, Image<[f32; 3]>) {
+        let texture = |x: usize, y: usize| {
+            let n = ((x * 7919 + y * 104_729) ^ (x * y * 31)) % 97;
+            [0.03 * (1.0 + n as f32 / 97.0); 3]
+        };
+        let lit = |x: usize, y: usize| (30..42).contains(&(x % 60)) && (20..33).contains(&(y % 60));
+        let dark = Image::from_fn(480, 360, texture);
+        let with = Image::from_fn(480, 360, |x, y| if lit(x, y) { [lamp; 3] } else { texture(x, y) });
+        (dark, with)
+    }
+
+    /// How much darker (as a share) the lamps make the output pixels that no lamp covers: the rim.
+    fn worst_rim(lamp: f32, (w, h): (usize, usize), filter: Filter) -> f32 {
+        let (dark, with) = lamps(lamp);
+        let (a, b) = (resize(&dark, w, h, filter), resize(&with, w, h, filter));
+        a.data.iter().zip(&b.data).map(|(a, b)| 1.0 - b[1] / a[1]).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn held_lanczos_draws_no_dark_rim_round_lights() {
+        for size in [(430, 322), (240, 180), (120, 90), (70, 52)] {
+            for lamp in [1.0, 20.0] {
+                let held = worst_rim(lamp, size, Filter::Lanczos3Held);
+                assert!(held < 0.25, "{size:?}, lamp {lamp}: {held}");
+                assert!(worst_rim(lamp, size, Filter::Lanczos3) > 1.0, "plain Lanczos-3 goes below black here");
+            }
+        }
+    }
+
+    /// Next to a hard edge the result stays between its two sides, at any reduction and phase.
+    #[test]
+    fn held_lanczos_stays_within_a_hard_edge() {
+        let img = Image::<f32>::from_fn(300, 200, |x, y| if 3 * x + y < 500 { 0.1 } else { 4.0 });
+        for (w, h) in [(290, 193), (200, 133), (150, 100), (61, 41), (330, 220)] {
+            let r = resize(&img, w, h, Filter::Lanczos3Held);
+            assert!(r.data.iter().all(|v| (0.1..=4.0).contains(v)), "{w}x{h}");
+        }
+    }
+
+    /// A raw's black areas hold zeros and small negative samples: the result stays finite and among them.
+    #[test]
+    fn held_lanczos_takes_samples_at_and_below_zero() {
+        let img = Image::<f32>::from_fn(200, 200, |x, y| if (x / 9 + y / 9) % 2 == 0 { -0.01 } else { 0.0 });
+        for (w, h) in [(180, 180), (100, 100), (37, 37)] {
+            let r = resize(&img, w, h, Filter::Lanczos3Held);
+            assert!(r.data.iter().all(|v| (-0.01..=0.0).contains(v)), "{w}x{h}");
+        }
+    }
+
+    /// Away from lights the hold costs little of the detail Lanczos-3 keeps over Mitchell.
+    #[test]
+    fn held_lanczos_keeps_the_detail_of_lanczos() {
+        let (texture, _) = lamps(1.0);
+        let contrast = |w: usize, h: usize, f: Filter| {
+            let r = resize(&texture, w, h, f);
+            let d = |a: [f32; 3], b: [f32; 3]| f64::from(a[1] - b[1]).powi(2);
+            (4..h - 4)
+                .flat_map(|y| (4..w - 4).map(move |x| (x, y)))
+                .map(|(x, y)| d(r.get(x, y), r.get(x + 1, y)) + d(r.get(x, y), r.get(x, y + 1)))
+                .sum::<f64>()
+        };
+        for (w, h) in [(430, 322), (240, 180), (120, 90)] {
+            let [soft, sharp, held] = [Filter::Mitchell, Filter::Lanczos3, Filter::Lanczos3Held].map(|f| contrast(w, h, f));
+            assert!(held > 0.85 * sharp, "{w}x{h}: held {held} vs Lanczos {sharp}");
+            assert!(held > 1.2 * soft, "{w}x{h}: held {held} vs Mitchell {soft}");
+        }
+    }
+
+    #[test]
+    fn held_lanczos_works_the_same_on_rows_and_columns() {
+        let (_, img) = lamps(20.0);
+        let turned = Image::from_fn(img.height, img.width, |x, y| img.get(y, x));
+        for n in [300, 240, 97] {
+            let (a, b) = (horizontal(&img, n, Filter::Lanczos3Held), vertical(&turned, n, Filter::Lanczos3Held));
+            assert!((0..img.height).all(|y| (0..n).all(|x| a.get(x, y) == b.get(y, x))), "{n}");
+        }
     }
 
     #[test]
