@@ -1183,6 +1183,27 @@ fn sharp_downscale_of_colour_noise_matches_cpu() {
     }
 }
 
+/// Clean coloured lights outside Rec.2020 with fine detail: a channel below zero that isn't noise.
+#[test]
+fn sharp_downscale_of_colours_outside_the_gamut_matches_cpu() {
+    if !gpu() {
+        return;
+    }
+    let raw = SourceInfo { raw: true, ..Default::default() };
+    let lights = [[-0.05f32, 0.02, 1.0], [-0.3, 0.6, 0.9], [1.0, -0.05, -0.02], [-0.25, 1.0, -0.08], [0.8, -0.1, 0.9], [0.05, 0.1, 1.0]];
+    let texture = colour_noise(0.0);
+    for exposure in [0.05, 0.3] {
+        let src = Arc::new(Rgb32f::from_fn(720, 480, |x, y| {
+            let detail = (1.0 + 10.0 * texture.get(x, y)[0]).max(0.05);
+            lights[(x / 120 + y / 80) % 6].map(|v| exposure * detail * v)
+        }));
+        for edge in [645, 360, 180] {
+            let req = RenderRequest { downscale: lightcraft_pipeline::Downscale::Sharp, ..RenderRequest::fit(edge, edge) };
+            check(&format!("outside Rec.2020, exposure {exposure}, sharp {edge}"), &src, &raw, &plain(), &req);
+        }
+    }
+}
+
 /// The device's own downscale leaves no more colour noise than its Mitchell does, and more brightness.
 #[test]
 fn a_sharp_downscale_on_the_gpu_keeps_colour_noise_down() {
