@@ -394,6 +394,21 @@ fn spectral_matrix(model: &str) -> Option<Mat3> {
     Some(REC2020.from_xyz().mul(&bradford(D50, D65)).mul(&camera.forward_matrix[1]))
 }
 
+/// Most a second-generation table's saturation scale may change per 5° of hue around skin and warm skies
+/// ([`crate::camera_preview::skin_hue_step`]).
+const MAX_SKIN_STEP: f32 = 0.12;
+
+/// CP2: a freshly fitted second-generation `profile`, or why it is refused: its table splits skin hues, so smooth skin
+/// and sunset skies would come out speckled red.
+fn without_skin_step(profile: CameraProfile) -> Result<CameraProfile, String> {
+    match profile.hue_sat.as_ref().map(crate::camera_preview::skin_hue_step) {
+        Some((step, hue)) if step > MAX_SKIN_STEP => {
+            Err(format!("{}: the saturation changes by {step:.3} over 5° of hue at {hue:.0}° (at most {MAX_SKIN_STEP})", profile.model))
+        }
+        _ => Ok(profile),
+    }
+}
+
 /// Per camera model: the photos read and their pooled colour pairs and tone samples.
 #[derive(Default)]
 pub struct Pool {
@@ -466,7 +481,10 @@ impl Pool {
                 if let Some(matrix) = spectral_matrix(model) {
                     let hue_sat = crate::camera_preview::fit_hue_sat_interior(&m.pairs, &matrix);
                     let tone = crate::camera_preview::fit_profile_tone(&m.tone, &matrix);
-                    return Ok(CameraProfile { generation: 2, ..CameraProfile::new(model, m.files, m.pairs.len(), matrix, hue_sat).with_tone(tone) });
+                    return without_skin_step(CameraProfile {
+                        generation: 2,
+                        ..CameraProfile::new(model, m.files, m.pairs.len(), matrix, hue_sat).with_tone(tone)
+                    });
                 }
                 let (matrix, hue_sat) = crate::camera_preview::fit_profile(&m.pairs).ok_or_else(|| format!("{model}: no usable colour fit"))?;
                 let tone = crate::camera_preview::fit_profile_tone(&m.tone, &matrix);
@@ -906,6 +924,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// CP2: calibrating refuses a second-generation profile whose table jumps at skin hues (here 0.4 from 20° to 25°), and
+    /// says where; a gradual table and a profile without one pass.
+    #[test]
+    fn calibration_refuses_a_saturation_step_at_skin_hues() {
+        let with = |at_20: f32| {
+            let mut data = vec![[0.0, 1.0, 1.0]; 72 * 2];
+            for (h, scale) in [(1, 0.05), (2, 0.1), (3, 0.15), (4, at_20)] {
+                data[h * 2 + 1][1] = 1.0 + scale;
+            }
+            let table = lightcraft_raw::profile::HsvTable { hue_divisions: 72, sat_divisions: 2, val_divisions: 1, data, srgb_value: true };
+            CameraProfile { generation: 2, hue_sat: Some(table), ..profile() }
+        };
+        let refused = without_skin_step(with(0.4)).unwrap_err();
+        assert!(refused.contains("0.400") && refused.contains("at 20°"), "{refused}");
+        assert!(without_skin_step(with(0.11)).is_ok());
+        assert!(without_skin_step(CameraProfile { generation: 2, hue_sat: None, ..profile() }).is_ok());
+    }
+
     /// CP2: calibrating a model with measured spectral sensitivities keeps their matrix and learns the table only from
     /// camera JPEG colours inside sRGB: a JPEG that clips saturated reds onto the sRGB edge (and so reads as pulling
     /// them down) leaves no cut or turn at the table's edge, while an interior colour the JPEG shifts is learnt.
@@ -941,6 +977,10 @@ mod tests {
         let red = entry(0.0, 4).into_iter().chain(entry(350.0, 4)).collect::<Vec<_>>();
         assert!(red.iter().all(|e| e[0].abs() < 1e-3 && e[1] >= 1.0 - 1e-3), "saturated red not pulled down or turned: {red:?}");
         assert!(entry(120.0, 2).iter().any(|e| e[0] < -1.0), "the interior green's shift is learnt: {:?}", entry(120.0, 2));
-        assert!(entry(30.0, 2).iter().all(|e| e[0].abs() < 1e-3 && (e[1] - 1.0).abs() < 1e-3), "skin hues kept");
+        assert!(
+            entry(30.0, 2).iter().all(|e| e[0].abs() < 1.0 && (e[1] - 1.0).abs() < 0.05),
+            "skin the JPEG leaves alone stays put: {:?}",
+            entry(30.0, 2)
+        );
     }
 }

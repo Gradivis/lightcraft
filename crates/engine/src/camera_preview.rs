@@ -35,7 +35,7 @@ pub(crate) use colour::{
     correspondence_correction, dng_base_anchor, file_local_look, starting_colour_at_file_gain, starting_colour_gen2, starting_colour_tags,
     with_base_anchor, with_starting_colour, with_starting_colour_for,
 };
-pub(crate) use hue_sat::{HueSat, fit_hue_sat_interior};
+pub(crate) use hue_sat::{HueSat, fit_hue_sat_interior, skin_hue_step};
 #[cfg(test)]
 use hue_sat::{MIN_LUMINANCE_KEPT, NO_LUMINANCE_KEPT, fit_hue_sat, hue_saturation, restore_weight};
 #[cfg(test)]

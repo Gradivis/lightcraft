@@ -217,8 +217,19 @@ const INTERIOR_SATURATION: f64 = 0.9;
 /// The table's sRGB saturation (as [`INTERIOR_SATURATION`], above 1 outside sRGB) over which a node relaxes to identity.
 const EDGE_RAMP: (f64, f64) = (0.85, 1.0);
 
-/// Table hues (ProPhoto HSV, degrees) kept at identity, full between the inner pair, none outside the outer: skin.
-const SKIN_HUES: [f64; 4] = [20.0, 25.0, 70.0, 75.0];
+/// Table hues (ProPhoto HSV, degrees) held back towards identity ([`SKIN_HOLD`]), fully between the inner pair, not at all
+/// outside the outer: skin. The fades are five nodes long: sunlit skin and sunset skies lie at 20° to 30°, where a
+/// one-node fade gave a pixel the whole boost of the reds or none of it, so their grain came out as red specks (see
+/// [`skin_hue_step`]).
+const SKIN_HUES: [f64; 4] = [0.0, 25.0, 70.0, 95.0];
+
+/// How much of the camera's own change of skin colour the table gives up. Held whole (until 2026-12-28) the measured
+/// matrix alone can render skin grey-olive; not held it takes all of the camera JPEG's red.
+const SKIN_HOLD: f64 = 0.5;
+
+/// Width (standard deviation, degrees) of the table's last smoothing over hue: the fit's own node to node differences are
+/// steps too.
+const HUE_SMOOTHING: f64 = 6.0;
 
 /// sRGB saturation of a linear sRGB colour, encoded: 0 grey, 1 on the edge of the gamut, above 1 outside it.
 fn srgb_saturation(lin: [f64; 3]) -> Option<f64> {
@@ -254,8 +265,8 @@ fn smoothstep(lo: f64, hi: f64, x: f64) -> f64 {
 /// CP2: the hue/saturation table of a second-generation camera profile, after the camera's measured `matrix`. Fitted
 /// ([`fit_hue_sat`]) only on the pairs whose camera JPEG pixel lies inside sRGB (the JPEG clips saturated colour onto
 /// the sRGB edge, which taught the first generation to pull such reds down), then relaxed to identity towards the sRGB
-/// edge and beyond it (keeping, on the edge, the saturation boost of the colour just inside), and at skin hues of low
-/// and middle saturation (the measured matrix renders skin as it is).
+/// edge and beyond it (keeping, on the edge, the saturation boost of the colour just inside), and in part at skin hues of
+/// low and middle saturation ([`SKIN_HOLD`]), and smoothed over hue.
 pub(crate) fn fit_hue_sat_interior(pairs: &[([f64; 3], [f64; 3])], matrix: &Mat3) -> Option<HsvTable> {
     use lightcraft_color::{D50, D65, PROPHOTO, SRGB, bradford};
     let inside = interior(pairs);
@@ -268,7 +279,7 @@ pub(crate) fn fit_hue_sat_interior(pairs: &[([f64; 3], [f64; 3])], matrix: &Mat3
         let (hue, sat) = (h as f64 * 360.0 / hues as f64, s as f64 / (sats - 1).max(1) as f64);
         let edge = srgb_saturation(prophoto_to_srgb.apply(hsv_to_rgb(hue, sat))).map_or(1.0, |e| smoothstep(EDGE_RAMP.0, EDGE_RAMP.1, e));
         let skin_hue = smoothstep(SKIN_HUES[0], SKIN_HUES[1], hue) * (1.0 - smoothstep(SKIN_HUES[2], SKIN_HUES[3], hue));
-        let skin = skin_hue * (1.0 - smoothstep(0.5, 1.0, sat));
+        let skin = SKIN_HOLD * skin_hue * (1.0 - smoothstep(0.5, 1.0, sat));
         let keep = ((1.0 - edge) * (1.0 - skin)) as f32;
         *entry = [entry[0] * keep, 1.0 + (entry[1] - 1.0) * keep, 1.0 + (entry[2] - 1.0) * keep];
         // on the edge itself a colour keeps the saturation boost of the one less saturated (Canon's saturated reds
@@ -283,7 +294,48 @@ pub(crate) fn fit_hue_sat_interior(pairs: &[([f64; 3], [f64; 3])], matrix: &Mat3
             table.data[index][1] = table.data[index][1].max(boost);
         }
     }
+    smooth_over_hue(&mut table);
     Some(table)
+}
+
+/// Each entry of `table` becomes the mean of its hue neighbours, Gaussian of [`HUE_SMOOTHING`]; the scales by their logarithm.
+fn smooth_over_hue(table: &mut HsvTable) {
+    let (hues, sats) = (table.hue_divisions, table.sat_divisions);
+    let degrees = 360.0 / hues as f64;
+    let reach = (4.0 * HUE_SMOOTHING / degrees).ceil() as usize;
+    let weights: Vec<f64> = (0..=2 * reach).map(|k| (-0.5 * ((k as f64 - reach as f64) * degrees / HUE_SMOOTHING).powi(2)).exp()).collect();
+    let total: f64 = weights.iter().sum();
+    let from = table.data.clone();
+    for (index, entry) in table.data.iter_mut().enumerate() {
+        let (v, h, s) = (index / (hues * sats), index / sats % hues, index % sats);
+        let mean = |of: &dyn Fn([f32; 3]) -> f64| {
+            let sum: f64 = weights.iter().enumerate().map(|(k, w)| w * of(from[(v * hues + (h + hues * 2 + k - reach) % hues) * sats + s])).sum();
+            sum / total
+        };
+        let scale = |c: usize| mean(&move |e| f64::from(e[c]).ln()).exp() as f32;
+        *entry = [mean(&|e| f64::from(e[0])) as f32, scale(1), scale(2)];
+    }
+}
+
+/// Hues over which [`skin_hue_step`] looks, from the first up through 0° to the second: skin and warm skies, and the way there.
+const STEP_HUES: (f64, f64) = (350.0, 110.0);
+
+/// The largest change of `table`'s saturation scale between neighbouring hues ([`STEP_HUES`]) at one saturation and value,
+/// per 5° of hue, and the hue it starts at. Smooth skin or sky lying on a large one comes out speckled.
+pub(crate) fn skin_hue_step(table: &HsvTable) -> (f32, f64) {
+    let (hues, sats) = (table.hue_divisions, table.sat_divisions);
+    let degrees = 360.0 / hues as f64;
+    let scale = |v: usize, h: usize, s: usize| table.data[(v * hues + h % hues) * sats + s][1];
+    let mut largest = (0.0, 0.0);
+    for h in (0..hues).filter(|h| !(STEP_HUES.1..STEP_HUES.0).contains(&(*h as f64 * degrees))) {
+        for (v, s) in (0..table.val_divisions).flat_map(|v| (0..sats).map(move |s| (v, s))) {
+            let step = (scale(v, h + 1, s) - scale(v, h, s)).abs() * (5.0 / degrees) as f32;
+            if step > largest.0 {
+                largest = (step, h as f64 * degrees);
+            }
+        }
+    }
+    largest
 }
 
 /// RGB of HSV `hue` (degrees) and `sat` at value 1.
@@ -382,6 +434,97 @@ pub(super) fn fit_chroma_interior(pairs: &[([f64; 3], [f64; 3])], look: &CameraL
 #[cfg(test)]
 mod cp2_tests {
     use super::*;
+
+    /// A second-generation table fitted to an invented camera whose JPEG raises the saturation of every colour by 1.4.
+    fn vivid_camera_table() -> HsvTable {
+        let from = to_prophoto().inverse().unwrap();
+        let mut pairs = Vec::new();
+        for hue in 0..360 {
+            for sat in 1..=16 {
+                for value in 1..=8 {
+                    let (sat, value) = (0.04 * f64::from(sat), 0.08 * f64::from(value));
+                    let colour = |s: f64| from.apply(hsv_to_rgb(f64::from(hue), s).map(|v| v * value));
+                    pairs.push((colour(sat), colour(sat * 1.4)));
+                }
+            }
+        }
+        fit_hue_sat_interior(&pairs, &Mat3::IDENTITY).unwrap()
+    }
+
+    /// CP2: the way from the reds' boost to untouched skin and on to the yellow-greens is gradual: no saturation step
+    /// over 0.12 between neighbouring hues. A one-node fade splits smooth skin.
+    #[test]
+    fn interior_table_fades_into_skin_without_a_saturation_step() {
+        let table = vivid_camera_table();
+        let boost = (0..TABLE_VALS).map(|v| table.data[(v * TABLE_HUES + 70) * TABLE_SATS + 2][1]).fold(0.0, f32::max);
+        assert!(boost > 1.3, "the reds' boost (350°) is learnt: {boost}");
+        let (step, hue) = skin_hue_step(&table);
+        assert!(step <= 0.12, "saturation step {step:.3} at hue {hue}");
+    }
+
+    /// CP2: skin takes part of the camera's own boost (1.4 here): with none of it skin can be grey-olive, with all of it too
+    /// red; and the reds past the fade keep it whole.
+    #[test]
+    fn interior_table_gives_skin_part_of_the_cameras_colour() {
+        let table = &vivid_camera_table();
+        let entry = |hue: usize| (1..TABLE_VALS - 1).map(move |v| table.data[(v * TABLE_HUES + hue / 5) * TABLE_SATS + 2][1]);
+        for hue in [30, 45, 65] {
+            assert!(entry(hue).all(|s| (1.12..1.26).contains(&s)), "hue {hue}: {:?}", entry(hue).collect::<Vec<_>>());
+        }
+        assert!(entry(340).all(|s| s > 1.25), "{:?}", entry(340).collect::<Vec<_>>());
+    }
+
+    /// [`skin_hue_step`] finds a step on either side of skin and across 0°, scales it to 5°, and ignores other hues.
+    #[test]
+    fn skin_hue_step_finds_the_step() {
+        let table = |divisions: usize, from: f64, to: f64| HsvTable {
+            hue_divisions: divisions,
+            sat_divisions: 2,
+            val_divisions: 1,
+            data: (0..divisions * 2)
+                .map(|i| {
+                    let hue = (i / 2) as f64 * 360.0 / divisions as f64;
+                    [0.0, if i % 2 == 1 && (from..to).contains(&hue) { 1.3 } else { 1.0 }, 1.0]
+                })
+                .collect(),
+            srgb_value: false,
+        };
+        for (from, to, at) in [(0.0, 180.0, 355.0), (180.0, 360.0, 355.0), (100.0, 200.0, 95.0)] {
+            let (step, hue) = skin_hue_step(&table(72, from, to));
+            assert!((step - 0.3).abs() < 1e-4 && hue == at, "{from}..{to}: {step} at {hue}");
+        }
+        assert!((skin_hue_step(&table(36, 30.0, 200.0)).0 - 0.15).abs() < 1e-4, "10° nodes: half as steep");
+        assert_eq!(skin_hue_step(&table(72, 200.0, 300.0)).0, 0.0);
+    }
+
+    /// CP2: smooth red skin at the table's skin edge (hue 26°, give or take a few with the raw's
+    /// grain) keeps its smoothness: the table may not turn the grain into red specks.
+    #[test]
+    fn interior_table_does_not_speckle_red_skin() {
+        let table = vivid_camera_table();
+        let look = HueSat::new(&table).unwrap();
+        let from = to_prophoto().inverse().unwrap();
+        // distance from neutral of the luminance-normalised colour
+        let chroma = |p: [f32; 3]| {
+            let y = luminance_2020(p);
+            p.iter().map(|v| (f64::from(v / y) - 1.0).powi(2)).sum::<f64>().sqrt()
+        };
+        // relative to the mean: a colour made stronger evenly is not speckled by it
+        let spread = |v: &[f64]| {
+            let mean = v.iter().sum::<f64>() / v.len() as f64;
+            (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / v.len() as f64).sqrt() / mean
+        };
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for i in 0..4000 {
+            let grain = |k: usize| ((i * k) % 1009) as f64 / 1009.0 - 0.5;
+            let colour = hsv_to_rgb(26.0 + 7.0 * grain(7), 0.5 + 0.03 * grain(13)).map(|v| 0.35 * v);
+            let pixel = from.apply(colour).map(|v| v as f32);
+            before.push(chroma(pixel));
+            after.push(chroma(look.apply(pixel)));
+        }
+        let gain = spread(&after) / spread(&before);
+        assert!(gain <= 1.35, "speckle gain {gain:.3}");
+    }
 
     /// CP2: a camera JPEG that bleaches saturated reds and clips them onto the sRGB edge teaches the first-generation chroma curve to take
     /// colour out of them; the second generation learns only from the colours inside sRGB, so it leaves them alone.
