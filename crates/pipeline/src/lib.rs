@@ -55,6 +55,7 @@ mod noise_memo;
 pub mod nrc_joint;
 pub mod optics;
 pub mod output;
+pub mod point_guide;
 pub mod profiles;
 pub mod proraw;
 pub mod redeye;
@@ -1355,7 +1356,7 @@ fn render_impl(
     };
     lap("histogram", &mut t);
     let mut image = image;
-    let mask = overlay_alpha(req.overlay, &plan, &prep);
+    let mask = overlay_alpha(req, info, &plan, &prep);
     let masks = overlay_alphas_all(req.overlay, &plan, &prep);
     let refs: Option<Vec<&Plane>> = masks.as_ref().map(|m| m.iter().map(|c| c.as_ref()).collect());
     visualize::apply_borrowed(&mut image, req.overlay, &plan, mask.as_ref(), refs.as_deref());
@@ -1415,8 +1416,23 @@ pub fn color_range_sample(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, 
 }
 
 /// The plane an overlay shows: a sharpening view's detail plane, or the alpha of a mask overlay
-/// (the one the render evaluated, or for a hidden mask a fresh evaluation).
-fn overlay_alpha(o: Overlay, plan: &Plan<'_>, prep: &Prepared) -> Option<Plane> {
+/// (the one the render evaluated, or for a hidden mask a fresh evaluation), or the range of a Point Color sample.
+fn overlay_alpha(req: &RenderRequest, info: &SourceInfo, plan: &Plan<'_>, prep: &Prepared) -> Option<Plane> {
+    let o = req.overlay;
+    if let Overlay::PointColorRange(i) = o {
+        let fp = finish::FinishParams::new(finish::FinishParamsInput {
+            settings: &plan.settings,
+            frame: &plan.frame,
+            info,
+            image_size: (plan.w, plan.h),
+            px_per_long: prep.px_per_long,
+            air_pre: prep.air,
+            tone2_key: plan.tone2_key,
+            space: req.space,
+            draft: req.quality == Quality::Draft,
+        });
+        return point_guide::range_of(prep, &fp, &plan.settings, i as usize);
+    }
     if o.reads_detail() {
         let band = if local::pixel_sharpen(&plan.settings) { &prep.sharpen_blur } else { &prep.texture_blur };
         return visualize::sharpen_plane(o, &plan.settings, &prep.log_l, band.as_deref(), plan.px_per_long, plan.native_long as f64);

@@ -25,7 +25,7 @@ const MODULES: &[Module] = &[
             ("aux", false, "f32"),
             ("out", true, "u32"),
         ],
-        entries: &["main"],
+        entries: &["main", "main_guided"],
     },
     Module {
         src: include_str!("wgsl/blur.wgsl"),
@@ -65,6 +65,7 @@ const MODULES: &[Module] = &[
             "xguided_apply",
             "fringe_lab",
             "fringe_apply",
+            "guide_k",
         ],
     },
     Module {

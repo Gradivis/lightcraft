@@ -970,7 +970,13 @@ pub fn render(
     }
 
     // 4. masks
-    let (masks, terms) = masks(&mut cx, &lin, &prep, &plan, &mut host, brushes);
+    // the sample whose range is shown needs the guide too, though its own change is left out
+    let shown_point = match req.overlay {
+        lightcraft_pipeline::Overlay::PointColorRange(i) => Some(i as usize).filter(|i| *i < s.point_colors.len()),
+        _ => None,
+    };
+    let pointed = shown_point.is_some() || !lightcraft_pipeline::colorops::ColorOps::new(s).points.is_empty();
+    let (masks, terms) = masks(&mut cx, &lin, &prep, &plan, &mut host, brushes, pointed);
     lap("masks", &mut t, &mut cx);
 
     // 5. per-pixel stage
@@ -1025,26 +1031,48 @@ pub fn render(
     // in bands of rows: each dispatch (and submission) stays short on a slow GPU
     let rows = (BAND_PIXELS / w.max(1) / 16 * 16).max(16); // whole workgroups: bands never overlap
     let y0_at = crate::params::index("Y0").unwrap_or(0);
+    let pass = |cx: &mut Cx<'_>, p: &mut Vec<u32>, masks: Option<&Buf>, out: &Buf| {
+        for y0 in (0..h).step_by(rows).filter(|_| fault != Some(crate::Fault::DropWork)) {
+            p[y0_at] = y0 as u32;
+            cx.run(
+                if pointed { "main_guided" } else { "main" },
+                p,
+                &[
+                    Some(&lin),
+                    Some(&prep.log_l),
+                    Some(&prep.base),
+                    prep.clarity.as_deref(),
+                    tex_buf.as_deref(),
+                    prep.dark.as_deref(),
+                    masks,
+                    Some(&aux),
+                    Some(out),
+                ],
+                groups2(w, rows.min(h - y0), [16, 16]),
+            );
+        }
+    };
     let mut p = p;
-    for y0 in (0..h).step_by(rows).filter(|_| fault != Some(crate::Fault::DropWork)) {
-        p[y0_at] = y0 as u32;
-        cx.run(
-            "main",
-            &p,
-            &[
-                Some(&lin),
-                Some(&prep.log_l),
-                Some(&prep.base),
-                prep.clarity.as_deref(),
-                tex_buf.as_deref(),
-                prep.dark.as_deref(),
-                masks.as_ref(),
-                Some(&aux),
-                Some(&out),
-            ],
-            groups2(w, rows.min(h - y0), [16, 16]),
-        );
+    // Point Color compares the colours round each pixel (`lightcraft_pipeline::point_guide`): a pass for what its samples
+    // get, then the guide, after the mask planes
+    let mut guide = None;
+    let mut shown_guide = None;
+    if pointed {
+        let (pass_at, off_at) = (crate::params::index("GUIDE_PASS").unwrap_or(0), crate::params::index("GUIDE_OFF").unwrap_or(0));
+        let off = if masks.is_some() { terms.len() * n + if prep.chroma.is_some() { 3 * n } else { 0 } } else { 0 };
+        p[off_at] = off as u32;
+        p[pass_at] = 1;
+        let lab = cx.gpu.buffer(3 * n);
+        pass(&mut cx, &mut p, masks.as_ref(), &lab);
+        p[pass_at] = 0;
+        let own = masks.is_none().then(|| cx.gpu.buffer(3 * n));
+        if let Some(dst) = own.as_ref().or(masks.as_ref()) {
+            point_guide(&mut cx, &lab, dst, (w, h), plan.px_per_long, off);
+            shown_guide = shown_point.map(|i| (i, cx.slice(dst, off, 3 * n)));
+        }
+        guide = own;
     }
+    pass(&mut cx, &mut p, masks.as_ref().or(guide.as_ref()), &out);
     if deep {
         let rendered = read_deep(&mut cx, &out, &plan, req);
         lap("finish + readback (deep)", &mut t, &mut cx);
@@ -1114,6 +1142,10 @@ pub fn render(
             let l = host.log_l.get_or_insert_with(|| Arc::new(cx.read_plane(&prep.log_l, w, h))).clone();
             lightcraft_pipeline::masks::evaluate_one(m, &plan.frame, w, h, &img, &l, s.light.exposure as f32, plan.mattes.as_deref())
         }
+    });
+    let overlay_mask = overlay_mask.or_else(|| {
+        let (i, at) = shown_guide?;
+        lightcraft_pipeline::point_guide::range(&cx.read_rgb(&at, w, h).data, w, s, i)
     });
     // a sharpening view: the detail planes this render sharpened with
     let overlay_mask = overlay_mask.or_else(|| {
@@ -1206,6 +1238,15 @@ fn to_texture(cx: &mut Cx<'_>, out: &Buf, w: usize, h: usize) -> Option<(Display
         return None;
     }
     Some((DisplayFrame { texture, width: w, height: h }, histogram))
+}
+
+/// The colour Point Color compares each pixel of `lab` by (`lightcraft_pipeline::point_guide`), written to `dst` from
+/// word `off` on.
+fn point_guide(cx: &mut Cx<'_>, lab: &Buf, dst: &Buf, (w, h): (usize, usize), px_per_long: f64, off: usize) {
+    use lightcraft_pipeline::point_guide::{NOISE_MARGIN, SAME_SURFACE, near_radius, wide_sigma};
+    let wide = gaussian(cx, lab, w, h, 3, wide_sigma(px_per_long));
+    let p = [w as u32, h as u32, near_radius(px_per_long) as u32, (0.5 * SAME_SURFACE).to_bits(), NOISE_MARGIN.to_bits(), off as u32];
+    map(cx, "guide_k", w * h, &p, [Some(lab), Some(&wide), None], dst);
 }
 
 /// Pixels whose alpha is not 255 (cheap: no early exit, so it vectorizes).
@@ -1802,8 +1843,8 @@ fn keeps_plane(shape: &MaskShape, warped: bool) -> bool {
 }
 
 /// Evaluate the masks (`lightcraft_pipeline::masks::evaluate`): their alpha planes (concatenated,
-/// followed by the blurred chromaticity when local Moiré / Noise need it) and their adjustment
-/// terms. Shapes without a kernel (Sky, Subject, …) run on the CPU. Parts that
+/// followed by the blurred chromaticity when local Moiré / Noise need it, and with `pointed` by room for
+/// Point Color's guide) and their adjustment terms. Shapes without a kernel (Sky, Subject, …) run on the CPU. Parts that
 /// [`keeps_plane`] says are kept are taken from `brushes` when nothing they are drawn from changed.
 fn masks(
     cx: &mut Cx<'_>,
@@ -1812,6 +1853,7 @@ fn masks(
     plan: &Plan<'_>,
     host: &mut Host,
     brushes: &mut BrushPlanes,
+    pointed: bool,
 ) -> (Option<Buf>, Vec<[f32; MASK_TERMS]>) {
     use lightcraft_develop::MaskOp;
     let s = &*plan.settings;
@@ -1827,7 +1869,7 @@ fn masks(
     let [a, b, c, d, e, f] = frame.out_to_norm(w, h).0;
     let (kx, ky) = (frame.ow / long, frame.oh / long);
     let aff = [a * kx, b * ky, c * kx, d * ky, e * kx, f * ky].map(|v| (v as f32).to_bits());
-    let alpha = cx.zeroed(n * list.len() + if prep.chroma.is_some() { 3 * n } else { 0 });
+    let alpha = cx.zeroed(n * list.len() + if prep.chroma.is_some() { 3 * n } else { 0 } + if pointed { 3 * n } else { 0 });
     if let Some(ch) = &prep.chroma {
         cx.copy_into(ch, &alpha, n * list.len());
     }

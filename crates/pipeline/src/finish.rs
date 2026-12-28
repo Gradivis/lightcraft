@@ -740,6 +740,8 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
     let peak = fp.peak;
     let hdr = peak > 1.0;
     let to_pro = crate::light_v3::prophoto_matrices().0;
+    // the colour each pixel is compared by, for Point Color
+    let guide = if stop == Stop::Output { crate::point_guide::PointGuide::new(p, fp, exact) } else { None };
     let mut out = vec![T::default(); w * h];
     // the vignette splits into a column term and a row term, so each is computed once
     let vig_fall = vig.as_ref().map(|v| VigFalloff::new(v, aspect));
@@ -801,15 +803,18 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             // Only the B&W mix follows the mask's saturation and hue.
             if let Stop::Color(input) = stop {
                 let value = match input {
-                    crate::colorops::ColorInput::Mixer => d,
-                    crate::colorops::ColorInput::Point => fp.ops.apply(d, 0.0, 0.0),
+                    // (a new sample's colour is read from the guide made of this: `point_guide::compared`)
+                    crate::colorops::ColorInput::Mixer | crate::colorops::ColorInput::Point => d,
                     // The B&W probe needs the band angle even at zero chroma.
                     crate::colorops::ColorInput::Bw => fp.ops.bw_input(d, l_sat, l_hue),
                 };
                 *px = store(vx_u + x, vy_u + y, value);
                 continue;
             }
-            d = fp.ops.apply(d, l_sat, l_hue);
+            d = match &guide {
+                Some(g) => g.apply(&fp.ops, i, d, l_sat, l_hue),
+                None => fp.ops.apply(d, l_sat, l_hue),
+            };
             if let Some((dir, amt)) = local.tint {
                 let lab = lightcraft_color::perceptual::oklab_from_2020(d);
                 d = lightcraft_color::perceptual::oklab_to_2020([lab[0], lab[1] + dir[0] * 0.08 * amt, lab[2] + dir[1] * 0.08 * amt]);

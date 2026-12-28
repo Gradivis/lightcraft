@@ -13,6 +13,12 @@ ProPhoto matrices. `finish.wgsl::light_ops` applies them after V2's Whites tone 
 before the colour stage. Full frames and render windows use the same pointwise operators;
 see [calibrated Light operators](light-v3.md) for HDR rules and limits.
 
+Point Color compares the colour round each pixel, not the pixel alone, so noise does not speckle its
+change (`lightcraft_pipeline::point_guide`, issue #7058). With samples set, the `finish` stage runs
+twice in a kernel of its own (`main_guided`): a `GUIDE_PASS` writes OkLab after the colour mixer, `gaussian` and `guide_k` make the guide from
+it, placed after the mask planes in the `masks` buffer, and the second pass reads the samples' weights
+there. Without samples nothing changes: one pass, the same pixels.
+
 Warped geometry uses a CPU-computed coverage bit mask for the source boundary.
 The CPU reference evaluates that boundary in double precision; GPU float
 rounding otherwise can turn a blank edge pixel into a photo pixel. The mask
