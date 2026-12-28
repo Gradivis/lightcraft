@@ -1041,6 +1041,59 @@ fn sun1_clipped_highlights_match_on_both() {
     check_hdr("sun1 hdr", &src, &info, &s, &req, true);
 }
 
+/// HSL1 (LightTable fork process V1010, temporary): the colour mixer in ProPhoto HSL is the same on the GPU on every hue,
+/// pale to saturated and dark to past white, alone, under Point Color and the colour tools after it, and in HDR; V1008
+/// keeps the OkLCh mixer.
+#[test]
+fn hsl1_colour_mixer_matches_on_both() {
+    if !gpu() {
+        return;
+    }
+    // hue across, four rows of saturation, each from dark to bright downwards
+    let src = Arc::new(Rgb32f::from_fn(360, 240, |x, y| {
+        let (h, s) = (x as f32 / 60.0, [0.05, 0.3, 0.7, 0.98][y / 60]);
+        let v = 0.004 * 2f32.powf((y % 60) as f32 / 6.0);
+        [5.0f32, 3.0, 1.0].map(|n| {
+            let k = (n + h) % 6.0;
+            v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+        })
+    }));
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let req = RenderRequest::fit(360, 240);
+    let hsl = |hue, sat, lum| lightcraft_develop::Hsl { hue, sat, lum };
+    let preset = lightcraft_develop::Mixer {
+        red: hsl(20.0, 10.0, 10.0),
+        orange: hsl(-15.0, 5.0, -5.0),
+        yellow: hsl(-30.0, -10.0, 20.0),
+        green: hsl(-80.0, -30.0, 15.0),
+        aqua: hsl(25.0, 20.0, 25.0),
+        blue: hsl(-20.0, -15.0, -10.0),
+        purple: hsl(50.0, -20.0, -15.0),
+        magenta: hsl(10.0, -25.0, 5.0),
+    };
+    let ends = lightcraft_develop::Mixer {
+        red: hsl(100.0, 100.0, -100.0),
+        yellow: hsl(-100.0, -100.0, 100.0),
+        aqua: hsl(100.0, 100.0, 100.0),
+        blue: hsl(-100.0, -60.0, -100.0),
+        ..Default::default()
+    };
+    for (name, mixer) in [("preset", preset), ("ends", ends)] {
+        for process in [Process::V1008, Process::V1010] {
+            let mut s = DevelopSettings { process: process.version(), mixer, ..Default::default() };
+            check(&format!("hsl1 {name} {process:?}"), &src, &info, &s, &req);
+            s.color.vibrance = -30.0;
+            s.color.saturation = -25.0;
+            s.grading.shadows = lightcraft_develop::Wheel { hue: 40.0, sat: 20.0, lum: 0.0 };
+            check(&format!("hsl1 {name} {process:?}, colour tools"), &src, &info, &s, &req);
+            s.point_colors.push(lightcraft_develop::PointColor { hue: 80.0, hue_shift: 40.0, ..Default::default() });
+            check(&format!("hsl1 {name} {process:?}, point color"), &src, &info, &s, &req);
+            s.hdr.enabled = true;
+            check_hdr(&format!("hsl1 {name} {process:?}, hdr"), &src, &info, &s, &req, true);
+        }
+    }
+}
+
 /// Black pixels have no hue. The GPU's `atan2(0, 0)` is undefined (NaN on some GPUs), which made
 /// every exactly black pixel NaN once a colour tool ran, and a lightening vignette then showed it:
 /// the CPU lifted the black corners, the GPU left them black.

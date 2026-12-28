@@ -164,6 +164,7 @@ impl GrainModel {
             | Process::V1005
             | Process::V1006
             | Process::V1007
+            | Process::V1010
                 if draft =>
             {
                 crate::crystal::CrystalGrain::draft(g, px_per_long).map(GrainModel::Crystal)
@@ -184,7 +185,8 @@ impl GrainModel {
             | Process::V1005
             | Process::V1006
             | Process::V1007
-            | Process::V1008 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
+            | Process::V1008
+            | Process::V1010 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
         }
     }
 }
@@ -603,7 +605,8 @@ pub fn base_tone(s: &DevelopSettings, info: &SourceInfo, peak: f32) -> ToneMap {
         | Process::V1005
         | Process::V1006
         | Process::V1007
-        | Process::V1008 => {
+        | Process::V1008
+        | Process::V1010 => {
             match info.camera_tone.as_ref().filter(|_| info.raw) {
                 // BASE1 (temporary, see upstream #3992/#1371 area; drop when fixed upstream): as on V5 to V17, with Whites
                 // left to the curve stage

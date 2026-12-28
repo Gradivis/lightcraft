@@ -160,8 +160,8 @@ fn targeted(s: &mut Session, p: &Value) -> Result<Value> {
         "hue" | "sat" | "lum" => {
             // (a B&W profile, as the Color Mixer panel shows it: its B&W mix)
             let bw = d.treatment == Treatment::Bw || d.profile.id == "lc.mono" || d.profile.id.starts_with("lc.bw.");
-            let [_, _, h] = color_sample(s, c, x, y, if bw { ColorInput::Bw } else { ColorInput::Mixer })?;
-            let w = lightcraft_pipeline::colorops::band_weights(h);
+            let lch = color_sample(s, c, x, y, if bw { ColorInput::Bw } else { ColorInput::Mixer })?;
+            let w = if bw { lightcraft_pipeline::colorops::band_weights(lch[2]) } else { lightcraft_pipeline::colorops::mixer_weights(&d, lch) };
             let top = w.iter().cloned().fold(0.0f32, f32::max).max(1e-6);
             label = if bw { "B&W Mix" } else { "Color Mixer" };
             for (i, band) in MIXER_BANDS.iter().enumerate() {

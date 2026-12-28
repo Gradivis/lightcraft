@@ -403,8 +403,85 @@ fn lch_of(lab: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(lab.x, c, select(atan2(lab.z, lab.y), 0.0, c == 0.0));
 }
 
+// HSL1 (LightTable fork process V1010, temporary): one channel of `hsl_mixer::HslMixer::apply`'s way back.
+fn hsl_channel(n: f32, h: f32, hi: f32, lo: f32) -> f32 {
+    let t = n + h;
+    let k = t - 6.0 * floor(t / 6.0);
+    return hi - (hi - lo) * clamp(min(k, 4.0 - k), 0.0, 1.0);
+}
+
+// Its gain of the odds.
+fn hsl_odds(x: f32, g: f32, k: f32) -> f32 {
+    return select(x * g, x * g / (1.0 + (g - 1.0) * k * x), x > 0.0);
+}
+
+// `hsl_mixer::HslMixer::apply`: linear Rec.2020 in and out.
+fn hsl_mixed(rgb: vec3<f32>) -> vec3<f32> {
+    let p = mul3(PRO_FROM_2020, rgb);
+    var hi = max(p.x, max(p.y, p.z));
+    var lo = min(p.x, min(p.y, p.z));
+    let chroma = hi - lo;
+    if (!(hi > 0.0 && chroma > 1e-6 * hi)) {
+        return rgb;
+    }
+    var h = 0.0;
+    if (hi == p.x) {
+        h = (p.y - p.z) / chroma;
+    } else if (hi == p.y) {
+        h = 2.0 + (p.z - p.x) / chroma;
+    } else {
+        h = 4.0 + (p.x - p.y) / chroma;
+    }
+    h = min(select(h, h + 6.0, h < 0.0) * 60.0, 359.999);
+    // the bands on either side
+    var i = 7u;
+    while (i > 0u && pf(F_HSL_AT + i) > h) {
+        i -= 1u;
+    }
+    let j = (i + 1u) % 8u;
+    let a = pf(F_HSL_AT + i);
+    let t = clamp((h - a) / rem_euclid(pf(F_HSL_AT + j) - a, 360.0), 0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    let dh = (1.0 - s) * pf(F_HSL_HUE + i) + s * pf(F_HSL_HUE + j);
+    let ds = (1.0 - s) * pf(F_HSL_SAT + i) + s * pf(F_HSL_SAT + j);
+    let dl = (1.0 - s) * pf(F_HSL_LUM + i) + s * pf(F_HSL_LUM + j);
+    if (dh == 0.0 && ds == 0.0 && dl == 0.0) {
+        return rgb;
+    }
+    if (ds < 0.0) {
+        let mid = 0.5 * (hi + lo);
+        let half_c = 0.5 * (hi - lo) * (1.0 + ds);
+        hi = mid + half_c;
+        lo = mid - half_c;
+    } else if (ds > 0.0 && lo > 0.0) {
+        lo = hi * pow(lo / hi, 1.0 / (1.0 - pf(F_HSL_K) * ds * hi / (hi + pf(F_HSL_K + 1u))));
+    }
+    if (dl != 0.0) {
+        var g = 0.0;
+        var white = 1.0;
+        if (dl > 0.0) {
+            g = dl * pf(F_HSL_K + 2u) * min((hi - lo) / hi, 1.0) * pow(min(hi, 1.0), pf(F_HSL_K + 3u));
+        } else {
+            let mid = clamp(0.5 * (hi + lo), 0.0, 1.0);
+            let sat = min((hi - lo) / max(hi + lo, 1e-6), 1.0);
+            g = dl * (pf(F_HSL_K + 4u) - pf(F_HSL_K + 5u) * dl) * sat * pow(mid, pf(F_HSL_K + 6u));
+            white = pf(F_HSL_K + 7u);
+        }
+        g = exp(g);
+        let k = white / max(hi, 1.0);
+        hi = hsl_odds(hi, g, k);
+        lo = hsl_odds(lo, g, k);
+    }
+    h = rem_euclid(h + dh, 360.0) / 60.0;
+    return mul3(PRO_TO_2020, vec3<f32>(hsl_channel(5.0, h, hi, lo), hsl_channel(3.0, h, hi, lo), hsl_channel(1.0, h, hi, lo)));
+}
+
 // The colour mixer of `ColorOps::apply`: linear Rec.2020 in, OkLCh out.
-fn mixed(rgb: vec3<f32>) -> vec3<f32> {
+fn mixed(rgb_in: vec3<f32>) -> vec3<f32> {
+    var rgb = rgb_in;
+    if (pu(F_HSL) != 0u) {
+        rgb = hsl_mixed(rgb);
+    }
     let lch = lch_of(oklab(rgb));
     var l = lch.x;
     var c = lch.y;

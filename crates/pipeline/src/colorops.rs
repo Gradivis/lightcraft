@@ -1,9 +1,12 @@
-//! Colour tools in OkLCh on display-linear Rec.2020 values, backed by `craft_develop::colorops`.
+//! Colour tools in OkLCh on display-linear Rec.2020 values, backed by `craft_develop::colorops`; from process V1010 on
+//! the colour mixer is [`crate::hsl_mixer`]'s.
 
 use std::ops::Deref;
 
 use lightcraft_color::Mat3;
 use lightcraft_develop::{Calibration, ChannelMixer, DevelopSettings, MixRow, Process};
+
+use crate::hsl_mixer::HslMixer;
 
 pub use craft_develop::colorops::{
     CALIB_HUE, CALIB_SAT, POINT_WORDS, PointK, SHADOW_TINT, WheelK, band_hues, band_weights, calibrate, oklch_hue_of_srgb_hue,
@@ -118,9 +121,10 @@ fn read(
     Ok(lch)
 }
 
-/// The colour tools' parameters, resolved once per render (fields are read by the GPU kernel).
+/// The colour tools' parameters, resolved once per render (fields are read by the GPU kernel). The second field is the
+/// colour mixer from process V1010 on; the first one's own mixer is then off.
 #[derive(Clone, Debug)]
-pub struct ColorOps(pub craft_develop::colorops::ColorOps);
+pub struct ColorOps(pub craft_develop::colorops::ColorOps, pub Option<HslMixer>);
 
 impl Deref for ColorOps {
     type Target = craft_develop::colorops::ColorOps;
@@ -137,7 +141,7 @@ impl ColorOps {
         use lightcraft_color::perceptual::{lab_to_lch, oklab_from_2020};
         use std::f32::consts::{PI, TAU};
 
-        let [mut l, mut c, mut h] = lab_to_lch(oklab_from_2020(rgb));
+        let [mut l, mut c, mut h] = lab_to_lch(oklab_from_2020(self.premix(rgb)));
         if self.mixer {
             let weights = band_weights(h);
             let mix = |row: &[f32; 8]| weights.iter().zip(row).map(|(w, v)| w * v).sum::<f32>();
@@ -163,8 +167,36 @@ impl ColorOps {
         if let Some((wheels, _, _)) = ops.grading.as_mut() {
             wheels[3] = global_wheel(wheels[3], s.process.process());
         }
-        ColorOps(ops)
+        let hsl = (ops.mixer && s.process.process() >= Process::V1010).then(|| HslMixer::new(&s.mixer));
+        ops.mixer = ops.mixer && hsl.is_none();
+        ColorOps(ops, hsl)
     }
+
+    pub fn is_identity(&self) -> bool {
+        self.1.is_none() && self.0.is_identity()
+    }
+
+    /// The mixer of process V1010, which runs before every other colour tool.
+    #[inline]
+    fn premix(&self, rgb: [f32; 3]) -> [f32; 3] {
+        self.1.as_ref().map_or(rgb, |m| m.apply(rgb))
+    }
+
+    /// `local_sat` (−1..1) and `local_hue` (radians) come from masks.
+    #[inline]
+    pub fn apply(&self, rgb: [f32; 3], local_sat: f32, local_hue: f32) -> [f32; 3] {
+        self.0.apply(self.premix(rgb), local_sat, local_hue)
+    }
+}
+
+/// How much each band of the colour mixer moves a colour read before the mixer ([`ColorInput::Mixer`], OkLCh), on the
+/// process of `s`. All 0 for a colour of no band.
+pub fn mixer_weights(s: &DevelopSettings, lch: [f32; 3]) -> [f32; 8] {
+    use lightcraft_color::perceptual::{lch_to_lab, oklab_to_2020};
+    if s.process.process() < Process::V1010 {
+        return band_weights(lch[2]);
+    }
+    HslMixer::new(&s.mixer).band_weights(oklab_to_2020(lch_to_lab(lch))).unwrap_or_default()
 }
 
 /// How much of V6's tint the global colour-grading wheel keeps under V13.

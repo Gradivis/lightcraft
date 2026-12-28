@@ -54,6 +54,15 @@ const FIELDS: &[(&str, usize)] = &[
     ("MIX_HUE", 8),
     ("MIX_SAT", 8),
     ("MIX_LUM", 8),
+    // HSL1 (LightTable fork process V1010, temporary): `ColorOps`'s second field: on, its hue turns (degrees), Saturation
+    // and Luminance per band, then the band centres and `hsl_mixer`'s SAT_UP, SAT_DARK, LUM_UP, LUM_POWER, LUM_DOWN,
+    // LUM_DOWN_POWER and LUM_DOWN_WHITE
+    ("HSL", 1),
+    ("HSL_HUE", 8),
+    ("HSL_SAT", 8),
+    ("HSL_LUM", 8),
+    ("HSL_AT", 8),
+    ("HSL_K", 8),
     ("NPC", 1),
     ("PC", 8 * POINT_WORDS),
     // Point Color's guide (`lightcraft_pipeline::point_guide`): its offset in the `masks` buffer (three words per pixel);
@@ -491,6 +500,15 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     p.fs("MIX_HUE", &ops.hue);
     p.fs("MIX_SAT", &ops.sat);
     p.fs("MIX_LUM", &ops.lum);
+    if let Some(m) = &ops.1 {
+        use lightcraft_pipeline::hsl_mixer::{CENTRES, LUM_DOWN, LUM_DOWN_POWER, LUM_DOWN_WHITE, LUM_POWER, LUM_UP, SAT_DARK, SAT_UP};
+        p.b("HSL", true);
+        p.fs("HSL_HUE", &m.hue);
+        p.fs("HSL_SAT", &m.sat);
+        p.fs("HSL_LUM", &m.lum);
+        p.fs("HSL_AT", &CENTRES);
+        p.fs("HSL_K", &[SAT_UP, SAT_DARK, LUM_UP, LUM_POWER, LUM_DOWN.0, LUM_DOWN.1, LUM_DOWN_POWER, LUM_DOWN_WHITE]);
+    }
     p.u("NPC", ops.points.len().min(8) as u32);
     let pc: Vec<f32> = ops.points.iter().take(8).flat_map(|k| k.words()).collect();
     p.fs("PC", &pc);

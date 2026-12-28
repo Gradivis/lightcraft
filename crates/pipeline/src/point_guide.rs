@@ -106,7 +106,7 @@ fn shift(k: &PointK, [l, c, h]: [f32; 3], w: f32) -> [f32; 3] {
 /// The colour tools with Point Color samples among them, split where the samples act.
 pub(crate) struct PointGuide {
     /// The mixer, which comes before the samples.
-    mixer: craft_develop::colorops::ColorOps,
+    mixer: ColorOps,
     /// What comes after them.
     after: craft_develop::colorops::ColorOps,
     /// OkLab, per output pixel.
@@ -185,10 +185,10 @@ pub(crate) fn range_of(p: &Prepared, fp: &FinishParams, s: &DevelopSettings, i: 
 }
 
 /// `ops` up to the samples: the mixer alone.
-fn before_points(ops: &ColorOps) -> craft_develop::colorops::ColorOps {
-    let mut mixer = ops.0.clone();
-    mixer.points = Vec::new();
-    (mixer.vibrance, mixer.saturation, mixer.bw, mixer.grading) = (0.0, 0.0, None, None);
+fn before_points(ops: &ColorOps) -> ColorOps {
+    let mut mixer = ops.clone();
+    mixer.0.points = Vec::new();
+    (mixer.0.vibrance, mixer.0.saturation, mixer.0.bw, mixer.0.grading) = (0.0, 0.0, None, None);
     mixer
 }
 

@@ -129,7 +129,17 @@ fn targeted_adjustment_on_curve_and_mixer() {
         let (k, _) = o.iter().max_by(|a, b| a.1.as_f64().unwrap().abs().total_cmp(&b.1.as_f64().unwrap().abs())).unwrap();
         k.split('.').nth(1).unwrap().to_string()
     };
-    let sky_band = top_band(o);
+    assert_eq!(top_band(o), "purple");
+    // the B&W mix below has the bands the mixer had up to V1008; from V1010 on (HSL1) the mixer has its own, and this sky
+    // lies on the other side of an edge there
+    let zero: serde_json::Map<String, serde_json::Value> = o.keys().map(|k| (k.clone(), json!(0))).collect();
+    s.execute("develop.set", &json!({ "values": zero })).unwrap();
+    let (id, latest) = (s.active().unwrap(), active_dev(&s));
+    let old = lightcraft_develop::DevelopSettings { process: lightcraft_develop::Process::V1008.version(), ..latest.clone() };
+    s.set_develop(id, old, "V1008").unwrap();
+    let r = s.execute("develop.targeted", &json!({"target": "sat", "x": 0.5, "y": 0.1, "delta": -30})).unwrap();
+    let sky_band = top_band(r.as_object().unwrap());
+    s.set_develop(id, latest, "latest").unwrap();
     assert!(s.execute("develop.targeted", &json!({"target": "nope", "x": 0.5, "y": 0.5, "delta": 1})).is_err());
     // a B&W profile's photo: the Luminance targeted adjustment moves its B&W mix, as the panel shows
     s.execute("develop.profile", &json!({"id": "lc.bw.mono-rich"})).unwrap();
