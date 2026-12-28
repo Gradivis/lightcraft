@@ -915,8 +915,7 @@ fn a_new_database_profile_changes_the_render_and_cache_keys() {
 #[test]
 fn the_downloaded_database_is_selected_and_read_only_when_whole() {
     use crate::{lens_profiles, lensfun_download};
-    if std::env::var_os(lens_profiles::ENV).is_some_and(|v| !v.is_empty()) {
-        lightcraft_testkit::skip!(Input, "LIGHTCRAFT_LENSFUN_DIR names the folder in use");
+    if !super::own_process::own_process("tests::lens_refresh::the_downloaded_database_is_selected_and_read_only_when_whole") {
         return;
     }
     let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -924,7 +923,6 @@ fn the_downloaded_database_is_selected_and_read_only_when_whole() {
     let dir = root.join("lensfun");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("lenses.xml"), DB).unwrap();
-    let before = lens_profiles::host_dir();
     let mut s = Session::new();
     // nothing listens on port 1: the download fails at once, without the network
     crate::cmd::lens_refresh::start_download(&mut s, &dir, vec!["http://127.0.0.1:1/db".into()], lensfun_download::FILES).unwrap();
@@ -937,7 +935,6 @@ fn the_downloaded_database_is_selected_and_read_only_when_whole() {
     while s.lensfun.running() && t0.elapsed() < std::time::Duration::from_secs(60) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    lens_profiles::use_dir(before);
     let _ = std::fs::remove_dir_all(&root);
 }
 

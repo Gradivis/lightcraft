@@ -52,6 +52,7 @@ mod move_to_share;
 #[cfg(unix)]
 mod opened_folder;
 mod organize;
+pub(crate) mod own_process;
 mod persist;
 mod prefs;
 mod preset_ids;
@@ -1307,13 +1308,15 @@ fn command_sweep() {
         assert!(ids.insert(c.id), "duplicate {}", c.id);
         assert!(!c.label.is_empty() && !c.params.is_empty(), "{}", c.id);
         // empty params make this one download from download.geonames.org into the real settings folder; its own tests run it against a loopback server
-        if c.id == "metadata.downloadPlaceNames" {
+        // and this one from lensfun's repository, selecting the real folder's lens database for every test in the process; its own tests run it alone
+        if ["metadata.downloadPlaceNames", "lens.downloadDatabase"].contains(&c.id) {
             continue;
         }
         let _ = s.execute(c.id, &Value::Null);
     }
     // empty params must never start a download from the internet
     assert!(!s.place_names.download_started(), "the sweep started a place names download");
+    assert_eq!(s.lensfun.state(), crate::lensfun_download::State::Idle, "the sweep started a lens database download");
     assert!(s.commands().len() >= 70, "{}", s.commands().len());
     let _ = std::fs::remove_dir_all(&models);
 }

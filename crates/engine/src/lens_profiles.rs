@@ -54,6 +54,12 @@ pub fn host_dir() -> Option<PathBuf> {
 
 /// Read the database again (after a download or an update): the next lookup sees the new data.
 pub fn reload() {
+    // tests share this process, and a new database changes the keys and scans of whatever else runs in it
+    #[cfg(test)]
+    assert!(
+        std::env::args().any(|a| a == "--exact"),
+        "a test that changes the lens database runs in its own process (`tests::own_process::own_process`)"
+    );
     // under the cache lock, so a load of the old files that finishes meanwhile can't be published ([`database`])
     let mut loaded = LOADED.write().unwrap_or_else(PoisonError::into_inner);
     *loaded = None;

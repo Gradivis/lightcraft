@@ -674,6 +674,10 @@ mod tests {
     /// and the database reads.
     #[test]
     fn downloads_checks_and_installs_the_pinned_files() {
+        // (an installed download makes the process read its lens database again)
+        if !crate::tests::own_process::own_process("lensfun_download::tests::downloads_checks_and_installs_the_pinned_files") {
+            return;
+        }
         let dir = scratch("ok");
         let base = serve(vec![("lenses.xml", LENS.as_bytes().to_vec()), ("cameras.xml", CAMERA.as_bytes().to_vec())]);
         let activity = Activity::default();
