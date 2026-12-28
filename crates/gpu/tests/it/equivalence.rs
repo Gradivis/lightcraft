@@ -1218,23 +1218,26 @@ fn sharp_downscale_of_colours_outside_the_gamut_matches_cpu() {
     }
 }
 
-/// Strong blues with a little noise, where the scale is held to how far the strongest channel moved.
+/// Strong blues and reds with a little noise, where the scale is held to how far the strongest channel moved.
 #[test]
-fn sharp_downscale_of_noisy_blue_light_matches_cpu() {
+fn sharp_downscale_of_noisy_blue_and_red_light_matches_cpu() {
     if !gpu() {
         return;
     }
     let raw = SourceInfo { raw: true, ..Default::default() };
-    let lights = [[0.068f32, -0.08, 1.0], [-0.05, -0.05, 1.0], [-0.05, 0.02, 1.0], [0.0, 0.02, 1.0], [0.05, 0.1, 1.0], [-0.02, 0.06, 0.9]];
+    let blues = [[0.068f32, -0.08, 1.0], [-0.05, -0.05, 1.0], [-0.05, 0.02, 1.0], [0.0, 0.02, 1.0], [0.05, 0.1, 1.0], [-0.02, 0.06, 0.9]];
+    let lights: Vec<_> = blues.into_iter().chain([[1.0, -0.2, 0.05], [1.0, 0.02, 0.1]]).collect();
     let noise = colour_noise(0.0);
     for exposure in [0.05, 0.3] {
         let src = Arc::new(Rgb32f::from_fn(720, 480, |x, y| {
-            let (light, n) = (lights[(x / 120 + y / 80) % 6], noise.get(x, y));
+            let (light, n) = (lights[(x / 120 + y / 80) % lights.len()], noise.get(x, y));
             [0, 1, 2].map(|c| exposure * (light[c] + 0.5 * n[c]))
         }));
         for edge in [645, 360, 180] {
             let req = RenderRequest { downscale: lightcraft_pipeline::Downscale::Sharp, ..RenderRequest::fit(edge, edge) };
-            check(&format!("noisy blue light, exposure {exposure}, sharp {edge}"), &src, &raw, &plain(), &req);
+            let (mean, _) = check(&format!("noisy light, exposure {exposure}, sharp {edge}"), &src, &raw, &plain(), &req);
+            // (a red that is not held differs by no more than 4 LSB anywhere)
+            assert!(mean < 0.002, "exposure {exposure}, sharp {edge}: mean {mean:.4} LSB");
         }
     }
 }

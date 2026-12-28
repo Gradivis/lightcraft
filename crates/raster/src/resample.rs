@@ -698,6 +698,9 @@ mod tests {
     /// Strong blues, whose brightness is 1 to 7 % of their blue: a 450 nm LED, two more outside Rec.2020, and one inside it.
     const BLUES: [[f32; 3]; 4] = [[0.068, -0.08, 1.0], [-0.05, -0.05, 1.0], [-0.05, 0.02, 1.0], [0.0, 0.02, 1.0]];
 
+    /// Strong reds: a deep red LED outside Rec.2020, and one inside it.
+    const REDS: [[f32; 3]; 2] = [[1.0, -0.2, 0.05], [1.0, 0.02, 0.1]];
+
     /// A light outside Rec.2020 keeps the detail a grey one has, in its strongest channel too, clean or with a little noise, and
     /// gets no more of it than a tenth.
     #[test]
@@ -732,21 +735,22 @@ mod tests {
     }
 
     /// A strong blue has next to no brightness, so a little noise in red and green is a large part of it: scaling the blue by that
-    /// made the noise of a flat blue light up to 12 times Mitchell's.
+    /// made the noise of a flat blue light up to 12 times Mitchell's. So it is with a deep red, though less.
     #[test]
-    fn held_lanczos_keeps_noise_out_of_a_strong_blue() {
-        let spread = |img: &Image<[f32; 3]>| {
-            let mean = img.data.iter().map(|p| f64::from(p[2])).sum::<f64>() / img.len() as f64;
-            (img.data.iter().map(|p| (f64::from(p[2]) - mean).powi(2)).sum::<f64>() / img.len() as f64).sqrt()
-        };
-        for (colour, most) in BLUES.into_iter().zip([1.35, 1.25, 1.5, 1.75]) {
+    fn held_lanczos_keeps_noise_out_of_a_strong_blue_or_red() {
+        for (colour, most) in BLUES.into_iter().chain(REDS).zip([1.35, 1.25, 1.5, 1.75, 1.6, 1.5]) {
+            let strongest = (0..3).max_by(|a, b| colour[*a].total_cmp(&colour[*b])).unwrap();
+            let spread = |img: &Image<[f32; 3]>| {
+                let mean = img.data.iter().map(|p| f64::from(p[strongest])).sum::<f64>() / img.len() as f64;
+                (img.data.iter().map(|p| (f64::from(p[strongest]) - mean).powi(2)).sum::<f64>() / img.len() as f64).sqrt()
+            };
             for noise in [0.01, 0.03] {
                 let img = Image::from_fn(480, 360, |x, y| [0, 1, 2].map(|c| colour[c] + noise * gaussian(x, y, c)));
                 for (w, h) in [(430, 322), (335, 251), (240, 180), (120, 90)] {
                     let [soft, held] = [Filter::Mitchell, Filter::Lanczos3Held].map(|f| resize(&img, w, h, f));
-                    let (blue, colours) = (spread(&held) / spread(&soft), colour_spread(&held) / colour_spread(&soft));
-                    println!("{colour:?}, noise {noise}, {w}x{h}: blue noise {blue:.3} of Mitchell's, colour noise {colours:.3}");
-                    assert!(blue < most && colours < 1.06, "{colour:?}, noise {noise}, {w}x{h}: blue {blue:.3}, colour {colours:.3}");
+                    let (of, colours) = (spread(&held) / spread(&soft), colour_spread(&held) / colour_spread(&soft));
+                    println!("{colour:?}, noise {noise}, {w}x{h}: its noise {of:.3} of Mitchell's, colour noise {colours:.3}");
+                    assert!(of < most && colours < 1.06, "{colour:?}, noise {noise}, {w}x{h}: {of:.3}, colour {colours:.3}");
                 }
             }
         }
@@ -774,6 +778,10 @@ mod tests {
             ([0.0, 0.04, 1.0], [0.0, 0.02, 1.0], 1.02034),
             // blue down by 0.02
             ([0.02, 0.005, 0.98], [0.02, 0.02, 1.0], 0.97000),
+            // red down by 0.02
+            ([0.98, 0.0, 0.1], [1.0, 0.02, 0.1], 0.97000),
+            // green up by 0.01, brightness by more
+            ([-0.48, 1.01, 0.12], [-0.5, 1.0, 0.1], 1.01983),
         ];
         for (sharp, colour, scale) in cases {
             let (sharp, colour): ([f32; 3], [f32; 3]) = (sharp, colour);
