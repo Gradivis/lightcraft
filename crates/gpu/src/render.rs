@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use lightcraft_develop::{DevelopSettings, MaskShape};
+use lightcraft_develop::{DevelopSettings, LocalAdjustments, Mask, MaskShape};
 use lightcraft_geom::Orientation;
 use lightcraft_pipeline::finish::{FinishParams, FinishParamsInput, MASK_TERMS, mask_terms};
 use lightcraft_pipeline::geometry::{Frame, SampleMode};
@@ -16,7 +16,7 @@ use lightcraft_raster::resample::Filter;
 use lightcraft_raster::{Histogram, Plane, Rgb32f, Rgba8};
 
 use crate::ctx::{Buf, FailKind, Gpu, fail, groups1, groups2};
-use crate::params::{DEEP_WRITTEN, Present, finish_block};
+use crate::params::{DEEP_WRITTEN, Present, before_points, finish_block};
 
 /// Device-resident stages of one view, kept next to the CPU [`lightcraft_pipeline::StageCache`]
 /// (as its extension). Holds the last two output sizes, like the CPU cache.
@@ -28,6 +28,9 @@ pub struct GpuStages {
     /// Brush parts drawn, and taken from the planes kept, by this view's renders (see [`BrushPlanes`]).
     brushes_drawn: AtomicU64,
     brushes_reused: AtomicU64,
+    /// Point Color's guides made, and taken from the one kept (see [`PointGuide`]).
+    guides_made: AtomicU64,
+    guides_reused: AtomicU64,
     /// The noise of the frames this view shows windows of.
     pub(crate) noise: NoiseMemo,
 }
@@ -37,6 +40,10 @@ const CAPACITY: usize = 2;
 /// Most device bytes of brush planes kept for one output size (a view holds [`CAPACITY`] sizes): eight
 /// planes of a 4 MP view, two of a 5K one. Parts past it are drawn for every render, as if never kept.
 const BRUSH_PLANE_BYTES: usize = 128 << 20;
+
+/// Most device bytes of a Point Color guide kept for one output size: 24 Mpx, a 6K screen's window with a margin or a whole
+/// 24-megapixel photo. A larger picture's is made for every render, as if never kept.
+const POINT_GUIDE_BYTES: usize = 288 << 20;
 
 #[derive(Clone)]
 struct Entry {
@@ -48,6 +55,63 @@ struct Entry {
     planes: Planes,
     /// The planes of the brush parts, and of the gradients under a warp, the last finished render used.
     brushes: Vec<Arc<BrushPlane>>,
+    /// Point Color's guide, if the last finished render used one.
+    guide: Option<Arc<PointGuide>>,
+}
+
+/// What Point Color compares each pixel by (`lightcraft_pipeline::point_guide`), three words per pixel, with everything it
+/// was made from. The samples are no part of that: they act on it, so none of their sliders makes it again.
+struct PointGuide {
+    from: GuideSource,
+    at: Arc<Buf>,
+}
+
+/// Everything a Point Color guide is made from, next to the source, frame and size its [`Entry`] is found by.
+struct GuideSource {
+    /// The image and the planes the pass reads: the very buffers (a `Weak` keeps their memory from being taken for another's,
+    /// not the pixels).
+    planes: [Option<Weak<Buf>>; 7],
+    /// The finish kernel's block and tables, but for what acts after the guide ([`before_points`]).
+    params: Vec<u32>,
+    tables: Vec<u32>,
+    /// The masks drawn, without their adjustments (`tables` has those), and the mattes their AI parts select by.
+    masks: Vec<Mask>,
+    mattes: Option<Weak<lightcraft_pipeline::masks::Mattes>>,
+}
+
+impl GuideSource {
+    /// `None` for a guide too large to keep ([`POINT_GUIDE_BYTES`]).
+    fn new(lin: &Arc<Buf>, prep: &Prep, plan: &Plan<'_>, params: &[u32], aux: &[f32]) -> Option<GuideSource> {
+        if plan.w * plan.h * 12 > POINT_GUIDE_BYTES {
+            return None;
+        }
+        let planes = [Some(lin), Some(&prep.base), prep.clarity.as_ref(), prep.texture.as_ref(), prep.sharpen.as_ref(), prep.dark.as_ref()];
+        let [lin, base, clarity, texture, sharpen, dark] = planes.map(|b| b.map(Arc::downgrade));
+        let (params, tables) = before_points(params, aux);
+        let bare = |m: &Mask| Mask { adjust: LocalAdjustments { amount: m.adjust.amount, ..Default::default() }, ..m.clone() };
+        Some(GuideSource {
+            planes: [lin, base, clarity, texture, sharpen, dark, prep.chroma.as_ref().map(Arc::downgrade)],
+            params,
+            tables,
+            masks: lightcraft_pipeline::masks::evaluated(&plan.settings.masks, &plan.frame, plan.w, plan.h).map(bare).collect(),
+            mattes: plan.mattes.as_ref().map(Arc::downgrade),
+        })
+    }
+
+    fn same(&self, o: &GuideSource) -> bool {
+        self.params == o.params
+            && self.tables == o.tables
+            && self.planes.iter().zip(&o.planes).all(|(a, b)| same_one(a.as_ref(), b.as_ref()))
+            && self.masks == o.masks
+            && same_one(self.mattes.as_ref(), o.mattes.as_ref())
+    }
+}
+
+fn same_one<T>(a: Option<&Weak<T>>, b: Option<&Weak<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.ptr_eq(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 /// The alpha plane of one part of a mask (after the part's invert, before it is combined), with
@@ -61,8 +125,8 @@ struct BrushPlane {
     plane: Arc<Buf>,
 }
 
-/// The brush planes of one render: those its view kept from an earlier one, and those the view keeps
-/// from this one once it has succeeded ([`GpuStages::keep_brushes`]).
+/// The brush planes and the Point Color guide of one render: those its view kept from an earlier one, and those the view
+/// keeps from this one once it has succeeded ([`GpuStages::keep_brushes`]).
 #[derive(Default)]
 pub struct BrushPlanes {
     geo: u64,
@@ -72,12 +136,24 @@ pub struct BrushPlanes {
     room: usize,
     drawn: u64,
     reused: u64,
+    had_guide: Option<Arc<PointGuide>>,
+    keep_guide: Option<Arc<PointGuide>>,
+    guide_made: bool,
 }
 
 impl BrushPlanes {
     /// For a render of `n` pixels in frame `geo`, whose view kept `had`.
-    fn new(geo: u64, had: Vec<Arc<BrushPlane>>, n: usize) -> BrushPlanes {
-        BrushPlanes { geo, had, room: BRUSH_PLANE_BYTES / (n * 4).max(1), ..Default::default() }
+    fn new(geo: u64, had: Option<&Entry>, n: usize) -> BrushPlanes {
+        let (had, had_guide) = had.map(|e| (e.brushes.clone(), e.guide.clone())).unwrap_or_default();
+        BrushPlanes { geo, had, had_guide, room: BRUSH_PLANE_BYTES / (n * 4).max(1), ..Default::default() }
+    }
+
+    /// The guide kept from an earlier render, if it was made from exactly this.
+    fn find_guide(&mut self, from: &GuideSource) -> Option<Arc<Buf>> {
+        let hit = self.had_guide.take().filter(|g| g.from.same(from))?;
+        let at = hit.at.clone();
+        self.keep_guide = Some(hit);
+        Some(at)
     }
 
     /// The plane of this part if it was drawn before from exactly these inputs.
@@ -91,6 +167,14 @@ impl BrushPlanes {
         let plane = hit.plane.clone();
         self.add(hit);
         Some(plane)
+    }
+
+    /// Keep the guide just made, if it has a source to be found by.
+    fn add_guide(&mut self, from: Option<GuideSource>, at: Option<&Arc<Buf>>) {
+        if let (Some(from), Some(at)) = (from, at) {
+            self.keep_guide = Some(Arc::new(PointGuide { from, at: at.clone() }));
+            self.guide_made = true;
+        }
     }
 
     fn add(&mut self, b: Arc<BrushPlane>) {
@@ -135,12 +219,23 @@ impl GpuStages {
         self.brushes_reused.fetch_add(b.reused, Ordering::Relaxed);
         if let Some(e) = self.lock().iter_mut().find(|e| e.geo == b.geo && std::ptr::eq(e.src.as_ptr(), Arc::as_ptr(src))) {
             e.brushes = b.keep;
+            if let Some(g) = &b.keep_guide {
+                let count = if b.guide_made { &self.guides_made } else { &self.guides_reused };
+                count.fetch_add(1, Ordering::Relaxed);
+                debug_assert!(g.at.len * 4 <= POINT_GUIDE_BYTES);
+            }
+            e.guide = b.keep_guide;
         }
     }
 
     /// Brush parts drawn and reused so far.
     pub(crate) fn brush_counts(&self) -> (u64, u64) {
         (self.brushes_drawn.load(Ordering::Relaxed), self.brushes_reused.load(Ordering::Relaxed))
+    }
+
+    /// Point Color guides made to be kept, and reused, so far.
+    pub(crate) fn guide_counts(&self) -> (u64, u64) {
+        (self.guides_made.load(Ordering::Relaxed), self.guides_reused.load(Ordering::Relaxed))
     }
 
     fn source(&self, src: &Arc<Rgb32f>, upload: impl FnOnce() -> Buf) -> Arc<Buf> {
@@ -196,6 +291,7 @@ impl GpuStages {
             p.sharpen.iter().for_each(|(_, b)| add(b));
             p.dark.iter().for_each(|(_, b, _)| add(b));
             e.brushes.iter().for_each(|b| add(&b.plane));
+            e.guide.iter().for_each(|g| add(&g.at));
         }
         if let Some((_, b)) = &*self.source.lock().unwrap_or_else(|e| e.into_inner()) {
             add(b);
@@ -904,7 +1000,7 @@ pub fn render(
     let s = &*plan.settings;
     let cached = stages.and_then(|c| c.get(src, plan.geo));
     if stages.is_some() {
-        *brushes = BrushPlanes::new(plan.geo, cached.as_ref().map(|e| e.brushes.clone()).unwrap_or_default(), n);
+        *brushes = BrushPlanes::new(plan.geo, cached.as_ref(), n);
     }
     let mut host = Host::default();
     let mut cx = Cx::new(gpu);
@@ -966,6 +1062,7 @@ pub fn render(
             lin: Some((plan.lin_key, lin.clone())),
             planes,
             brushes: brushes.had.clone(),
+            guide: brushes.had_guide.clone(),
         });
     }
 
@@ -1021,6 +1118,8 @@ pub fn render(
     if crate::ctx::failed() {
         return None; // a malformed parameter block failed the render: the CPU fallback redoes it
     }
+    // (a render without stages, as an export is, and a float one make their own)
+    let guide_from = stages.filter(|_| pointed && !deep).and_then(|_| GuideSource::new(&lin, &prep, &plan, &p, &aux));
     let aux = cx.finish_aux(&aux, fp.grain.as_ref());
     // cleared, so that work which never ran cannot pass for an image (see the check below)
     let out = cx.zeroed(if deep { 3 * n } else { n });
@@ -1054,25 +1153,38 @@ pub fn render(
     };
     let mut p = p;
     // Point Color compares the colours round each pixel (`lightcraft_pipeline::point_guide`): a pass for what its samples
-    // get, then the guide, after the mask planes
+    // get, then the guide, after the mask planes. A view keeps it: the samples' own sliders, and what comes after them,
+    // leave it as it is
     let mut guide = None;
     let mut shown_guide = None;
     if pointed {
         let (pass_at, off_at) = (crate::params::index("GUIDE_PASS").unwrap_or(0), crate::params::index("GUIDE_OFF").unwrap_or(0));
         let off = if masks.is_some() { terms.len() * n + if prep.chroma.is_some() { 3 * n } else { 0 } } else { 0 };
         p[off_at] = off as u32;
-        p[pass_at] = 1;
-        let lab = cx.gpu.buffer(3 * n);
-        pass(&mut cx, &mut p, masks.as_ref(), &lab);
-        p[pass_at] = 0;
-        let own = masks.is_none().then(|| cx.gpu.buffer(3 * n));
-        if let Some(dst) = own.as_ref().or(masks.as_ref()) {
-            point_guide(&mut cx, &lab, dst, (w, h), plan.px_per_long, off);
-            shown_guide = shown_point.map(|i| (i, cx.slice(dst, off, 3 * n)));
+        guide = guide_from.as_ref().and_then(|from| brushes.find_guide(from));
+        if guide.is_none() {
+            p[pass_at] = 1;
+            let lab = cx.gpu.buffer(3 * n);
+            pass(&mut cx, &mut p, masks.as_ref(), &lab);
+            p[pass_at] = 0;
+            // (straight into the mask planes' buffer when nothing keeps it)
+            match masks.as_ref().filter(|_| guide_from.is_none()) {
+                Some(dst) => point_guide(&mut cx, &lab, dst, (w, h), plan.px_per_long, off),
+                None => {
+                    let at = Arc::new(cx.gpu.buffer(3 * n));
+                    point_guide(&mut cx, &lab, &at, (w, h), plan.px_per_long, 0);
+                    guide = Some(at);
+                }
+            }
+            brushes.add_guide(guide_from, guide.as_ref());
         }
-        guide = own;
+        if let (Some(at), Some(dst)) = (&guide, &masks) {
+            cx.copy_into(at, dst, off);
+        }
+        shown_guide = shown_point.zip(guide.clone().or_else(|| Some(Arc::new(cx.slice(masks.as_ref()?, off, 3 * n)))));
+        lap("point color", &mut t, &mut cx);
     }
-    pass(&mut cx, &mut p, masks.as_ref().or(guide.as_ref()), &out);
+    pass(&mut cx, &mut p, masks.as_ref().or(guide.as_deref()), &out);
     if deep {
         let rendered = read_deep(&mut cx, &out, &plan, req);
         lap("finish + readback (deep)", &mut t, &mut cx);
@@ -2035,6 +2147,49 @@ fn masks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each thing a Point Color guide is made from tells it from another, on its own: also those that today never change
+    /// without another that does.
+    #[test]
+    fn a_guide_is_the_same_only_from_all_the_same() {
+        let _serial = crate::DEVICE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = crate::device() else { return lightcraft_testkit::skip!(Gpu, "no GPU adapter") };
+        let planes: Vec<Arc<Buf>> = (0..7).map(|_| Arc::new(gpu.buffer(4))).collect();
+        let mattes = Arc::new(lightcraft_pipeline::masks::Mattes::default());
+        let made = || GuideSource {
+            planes: std::array::from_fn(|i| planes.get(i).map(Arc::downgrade)),
+            params: vec![1, 2],
+            tables: vec![3],
+            masks: vec![Mask::default()],
+            mattes: Some(Arc::downgrade(&mattes)),
+        };
+        assert!(made().same(&made()));
+        let differs = |what: &str, edit: &dyn Fn(&mut GuideSource)| {
+            let mut other = made();
+            edit(&mut other);
+            assert!(!other.same(&made()) && !made().same(&other), "{what}");
+        };
+        let another = Arc::new(gpu.buffer(4));
+        for i in 0..7 {
+            differs(&format!("plane {i}, another"), &|g| g.planes[i] = Some(Arc::downgrade(&another)));
+            differs(&format!("plane {i}, none"), &|g| g.planes[i] = None);
+        }
+        differs("a field", &|g| g.params[1] = 0);
+        differs("a table", &|g| g.tables[0] = 0);
+        differs("a mask", &|g| g.masks[0].invert = true);
+        differs("a mask fewer", &|g| g.masks.clear());
+        differs("mattes", &|g| g.mattes = Some(Arc::downgrade(&Arc::new(Default::default()))));
+        differs("no mattes", &|g| g.mattes = None);
+        // a plane let go of is not the next one, wherever that is put
+        let gone = Arc::new(gpu.buffer(4));
+        let mut old = made();
+        old.planes[0] = Some(Arc::downgrade(&gone));
+        drop(gone);
+        let mut new = made();
+        let next = Arc::new(gpu.buffer(4));
+        new.planes[0] = Some(Arc::downgrade(&next));
+        assert!(!old.same(&new));
+    }
 
     /// Two exports side by side: each band plan leaves room for the other render, so the two together
     /// stay within the free memory they both measured.
