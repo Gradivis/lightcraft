@@ -150,8 +150,9 @@ pub trait Pixel: Copy + Default + Send + Sync {
 
 /// How soon [`Pixel::with_colour_of`] stops scaling a colour with its brightness: the weights, beside the square of the
 /// colour's own brightness, of the square of the change and of that of the noise seen in the colour; then how many times
-/// further above zero than its lowest channel is below the strongest one may be for all of that to count as noise.
-pub const COLOUR_FADE: [f32; 3] = [0.25, 16.0, 6.0];
+/// further above zero than its lowest channel is below the strongest one may be for all of that to count as noise; and by how
+/// many times as much as the strongest channel, or the brightness, moved the scaling may move that channel.
+pub const COLOUR_FADE: [f32; 4] = [0.25, 16.0, 6.0, 1.5];
 
 /// Linear Rec.2020 `p` with the colour of `colour`: `colour` scaled with the brightness, and what is still missing of the
 /// brightness of `p` added as grey.
@@ -166,6 +167,10 @@ pub const COLOUR_FADE: [f32; 3] = [0.25, 16.0, 6.0];
 /// its detail: there it is a small part of the strongest channel, or `p` is the same colour, only darker or lighter. Noise has
 /// neither, so it is counted for no more than both allow. (The brightness can't tell: a strong blue has next to none.)
 ///
+/// For the same reason a little noise in the red and green of a strong blue is a large part of its brightness, and scaling by that
+/// would put it into the blue many times over. So the strongest channel is moved by little more than it moved in `p`, or than the
+/// brightness did where that is more. Clean detail moves it by as much as the scaling does, and is kept.
+///
 /// Nor is a channel taken below zero in a colour that has none there (fine dark stripes on a saturated light). In one that has,
 /// noise, it may get twice as far below: held to where it was, noise would be cut back on that side alone and tint black.
 #[inline]
@@ -176,15 +181,18 @@ fn colour_on(p: [f32; 3], colour: [f32; 3]) -> [f32; 3] {
     let (change, below) = (to - from, least.min(0.0));
     let mut scale = 1.0;
     if from > 0.0 {
-        let [weigh_change, weigh_noise, times] = COLOUR_FADE;
-        let part = (times * -below / colour[0].max(colour[1]).max(colour[2])).min(1.0);
+        let [weigh_change, weigh_noise, times, hold] = COLOUR_FADE;
+        let most = |p: [f32; 3]| p[0].max(p[1]).max(p[2]);
+        let strongest = most(colour);
+        let part = (times * -below / strongest).min(1.0);
         let ratio = (to / from).clamp(0.0, 4.0);
         let off = |c: usize| (p[c] - colour[c] * ratio).abs();
         let noise = (-below * (part * part) * (part * part)).min(off(0).max(off(1)).max(off(2)));
         // (in parts of the largest of the three, whose square may be out of range)
         let unit = from.max(change.abs()).max(noise);
         let (f, d, n) = (from / unit, change / unit, noise / unit);
-        scale += d * f / (f * f + weigh_change * d * d + weigh_noise * n * n);
+        let limit = hold * ((most(p) - strongest).abs().max(change.abs()) / strongest);
+        scale += (d * f / (f * f + weigh_change * d * d + weigh_noise * n * n)).max(-limit).min(limit);
     }
     if from > least {
         scale = scale.min((to - 2.0 * below).max(0.0) / (from - least));
@@ -687,7 +695,11 @@ mod tests {
     const OUTSIDE: [[f32; 3]; 6] =
         [[-0.05, 0.02, 1.0], [-0.02, 0.06, 0.9], [-0.3, 0.6, 0.9], [1.0, -0.05, -0.02], [-0.25, 1.0, -0.08], [0.8, -0.1, 0.9]];
 
-    /// A light outside Rec.2020 keeps the detail a grey one has, in its strongest channel too, clean or with a little noise.
+    /// Strong blues, whose brightness is 1 to 7 % of their blue: a 450 nm LED, two more outside Rec.2020, and one inside it.
+    const BLUES: [[f32; 3]; 4] = [[0.068, -0.08, 1.0], [-0.05, -0.05, 1.0], [-0.05, 0.02, 1.0], [0.0, 0.02, 1.0]];
+
+    /// A light outside Rec.2020 keeps the detail a grey one has, in its strongest channel too, clean or with a little noise, and
+    /// gets no more of it than a tenth.
     #[test]
     fn held_lanczos_keeps_the_detail_of_colours_outside_the_gamut() {
         for (depth, noise) in [(0.15, 0.0), (0.4, 0.0), (0.4, 0.03)] {
@@ -701,13 +713,73 @@ mod tests {
                 };
                 let gain = |colour, c| spread(colour, c, Filter::Lanczos3Held) / spread(colour, c, Filter::Mitchell);
                 let grey = gain([1.0; 3], 0);
-                for colour in OUTSIDE {
+                for colour in OUTSIDE.into_iter().chain(BLUES) {
                     let strongest = (0..3).max_by(|a, b| colour[*a].total_cmp(&colour[*b])).unwrap();
                     let of = gain(colour, strongest);
                     println!("{colour:?}, texture {depth}, noise {noise}, {w}x{h}: detail {of:.3} of Mitchell's, grey {grey:.3}");
-                    assert!(of > 0.97 * grey, "{colour:?}, texture {depth}, noise {noise}, {w}x{h}: {of:.3}, grey {grey:.3}");
+                    // (the first two blues are hardly brighter than black, so their brightness says less of their detail, and noise
+                    // of 0.03 is more than all of it)
+                    let least = match BLUES[..2].contains(&colour) {
+                        true if noise > 0.0 => 0.83,
+                        true => 0.88,
+                        false => 0.97,
+                    };
+                    let held = least * grey..1.1 * grey;
+                    assert!(held.contains(&of), "{colour:?}, texture {depth}, noise {noise}, {w}x{h}: {of:.3}, grey {grey:.3}");
                 }
             }
+        }
+    }
+
+    /// A strong blue has next to no brightness, so a little noise in red and green is a large part of it: scaling the blue by that
+    /// made the noise of a flat blue light up to 12 times Mitchell's.
+    #[test]
+    fn held_lanczos_keeps_noise_out_of_a_strong_blue() {
+        let spread = |img: &Image<[f32; 3]>| {
+            let mean = img.data.iter().map(|p| f64::from(p[2])).sum::<f64>() / img.len() as f64;
+            (img.data.iter().map(|p| (f64::from(p[2]) - mean).powi(2)).sum::<f64>() / img.len() as f64).sqrt()
+        };
+        for (colour, most) in BLUES.into_iter().zip([1.35, 1.25, 1.5, 1.75]) {
+            for noise in [0.01, 0.03] {
+                let img = Image::from_fn(480, 360, |x, y| [0, 1, 2].map(|c| colour[c] + noise * gaussian(x, y, c)));
+                for (w, h) in [(430, 322), (335, 251), (240, 180), (120, 90)] {
+                    let [soft, held] = [Filter::Mitchell, Filter::Lanczos3Held].map(|f| resize(&img, w, h, f));
+                    let (blue, colours) = (spread(&held) / spread(&soft), colour_spread(&held) / colour_spread(&soft));
+                    println!("{colour:?}, noise {noise}, {w}x{h}: blue noise {blue:.3} of Mitchell's, colour noise {colours:.3}");
+                    assert!(blue < most && colours < 1.06, "{colour:?}, noise {noise}, {w}x{h}: blue {blue:.3}, colour {colours:.3}");
+                }
+            }
+        }
+    }
+
+    /// The scale itself where each number of the rule decides it, worked out apart from this code.
+    #[test]
+    fn a_colour_is_scaled_by_as_much_as_the_rule_says() {
+        let cases = [
+            // three times as bright
+            ([1.2, 0.6, 0.3], [0.4, 0.2, 0.1], 2.00000),
+            // a quarter as bright
+            ([0.1, 0.05, 0.025], [0.4, 0.2, 0.1], 0.34247),
+            // noise, in full
+            ([1.5, 0.1, 0.3], [1.0, -0.2, 1.0], 1.07851),
+            // nine tenths of it
+            ([1.5, 0.1, 0.3], [1.0, -0.15, 1.0], 1.25932),
+            // six tenths
+            ([1.5, 0.1, 0.3], [1.0, -0.1, 1.0], 1.71624),
+            // noise as far as the colours differ
+            ([1.2, -0.2, 1.2], [1.0, -0.2, 1.0], 1.03206),
+            // blue up by 0.01, brightness by more
+            ([0.0, 0.04, 1.01], [0.0, 0.02, 1.0], 1.02123),
+            // brightness alone
+            ([0.0, 0.04, 1.0], [0.0, 0.02, 1.0], 1.02034),
+            // blue down by 0.02
+            ([0.02, 0.005, 0.98], [0.02, 0.02, 1.0], 0.97000),
+        ];
+        for (sharp, colour, scale) in cases {
+            let (sharp, colour): ([f32; 3], [f32; 3]) = (sharp, colour);
+            let p = sharp.with_colour_of(colour);
+            let got = (p[2] - p[1]) / (colour[2] - colour[1]);
+            assert!((got - scale).abs() < 5e-4, "{sharp:?} {colour:?}: {got}, not {scale}");
         }
     }
 
@@ -723,7 +795,7 @@ mod tests {
     fn clean_colours_outside_the_gamut_scale_with_the_brightness() {
         let inside = [0.4, 0.2, 0.1];
         for ratio in [0.2, 0.5, 0.7, 0.9, 1.1, 1.4, 1.8] {
-            for colour in OUTSIDE {
+            for colour in OUTSIDE.into_iter().chain(BLUES[..3].iter().copied()) {
                 let (scale, same) = (scale_at(colour, ratio), scale_at(inside, ratio));
                 assert!((scale - same).abs() < 0.03, "{colour:?} at {ratio}: {scale}, inside {same}");
             }

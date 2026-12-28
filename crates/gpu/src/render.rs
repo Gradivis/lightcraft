@@ -601,8 +601,8 @@ pub(crate) fn resize(cx: &mut Cx<'_>, src: &Buf, (sw, sh): (usize, usize), (dw, 
     }
     let colour = passes(cx, src, (sw, sh), (dw, dh), nc, Filter::Bilinear);
     let out = cx.gpu.buffer(dw * dh * nc);
-    let [change, noise, times] = lightcraft_raster::resample::COLOUR_FADE.map(f32::to_bits);
-    let p = [dw as u32, dh as u32, change, noise, times];
+    let [change, noise, times, hold] = lightcraft_raster::resample::COLOUR_FADE.map(f32::to_bits);
+    let p = [dw as u32, dh as u32, change, noise, times, hold];
     cx.run("resize_colour", &p, &[Some(&sharp), Some(&colour), Some(&out)], groups2(dw, dh, [16, 16]));
     out
 }

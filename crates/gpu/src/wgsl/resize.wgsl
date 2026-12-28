@@ -139,14 +139,18 @@ fn resize_colour(@builtin(global_invocation_id) g: vec3<u32>) {
     let below = min(least, 0.0);
     var scale = 1.0;
     if (from_ > 0.0) {
-        let part = min(bitcast<f32>(pu(4u)) * -below / max(max(colour.x, colour.y), colour.z), 1.0);
+        let strongest = max(max(colour.x, colour.y), colour.z);
+        let part = min(bitcast<f32>(pu(4u)) * -below / strongest, 1.0);
         let off = abs(sharp - colour * clamp(to / from_, 0.0, 4.0));
         let noise = min(-below * (part * part) * (part * part), max(max(off.x, off.y), off.z));
         let unit = max(max(from_, abs(change)), noise);
         let f = from_ / unit;
         let d = change / unit;
         let n = noise / unit;
-        scale = 1.0 + d * f / (f * f + bitcast<f32>(pu(2u)) * d * d + bitcast<f32>(pu(3u)) * n * n);
+        let moved = max(abs(max(max(sharp.x, sharp.y), sharp.z) - strongest), abs(change));
+        let limit = bitcast<f32>(pu(5u)) * (moved / strongest);
+        let by = d * f / (f * f + bitcast<f32>(pu(2u)) * d * d + bitcast<f32>(pu(3u)) * n * n);
+        scale = 1.0 + min(max(by, -limit), limit);
     }
     if (from_ > least) {
         scale = min(scale, max(to - 2.0 * below, 0.0) / (from_ - least));
