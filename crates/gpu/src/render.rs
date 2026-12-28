@@ -2460,6 +2460,43 @@ mod tests {
         time("tone_base", &mut |cx| drop(tone_base(cx, &src, w, h, sigma, r, true)));
     }
 
+    /// The device lays a colour on a brightness like the CPU, at the points where each number of the rule and each channel decides
+    /// (those of `resample`'s own test, and one where a channel would end up below zero).
+    #[test]
+    fn a_colour_is_laid_on_as_the_cpu_lays_it() {
+        use lightcraft_raster::resample::{COLOUR_FADE, Pixel};
+        let _serial = crate::DEVICE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = crate::device() else { return lightcraft_testkit::skip!(Gpu, "no GPU adapter") };
+        let _scope = crate::ctx::RenderScope::new(gpu);
+        let points: [([f32; 3], [f32; 3]); 12] = [
+            ([1.2, 0.6, 0.3], [0.4, 0.2, 0.1]),
+            ([0.1, 0.05, 0.025], [0.4, 0.2, 0.1]),
+            ([1.5, 0.1, 0.3], [1.0, -0.2, 1.0]),
+            ([1.5, 0.1, 0.3], [1.0, -0.15, 1.0]),
+            ([1.5, 0.1, 0.3], [1.0, -0.1, 1.0]),
+            ([1.2, -0.2, 1.2], [1.0, -0.2, 1.0]),
+            ([0.0, 0.04, 1.01], [0.0, 0.02, 1.0]),
+            ([0.0, 0.04, 1.0], [0.0, 0.02, 1.0]),
+            ([0.02, 0.005, 0.98], [0.02, 0.02, 1.0]),
+            ([0.98, 0.0, 0.1], [1.0, 0.02, 0.1]),
+            ([-0.48, 1.01, 0.12], [-0.5, 1.0, 0.1]),
+            ([0.0, 0.0, 1.0], [0.0, 0.02, 1.0]),
+        ];
+        let sharp = gpu.upload(points.map(|p| p.0).as_flattened());
+        let colour = gpu.upload(points.map(|p| p.1).as_flattened());
+        let out = gpu.buffer(3 * points.len());
+        let [change, noise, times, hold] = COLOUR_FADE.map(f32::to_bits);
+        let mut cx = Cx::new(gpu);
+        let p = [points.len() as u32, 1, change, noise, times, hold];
+        cx.run("resize_colour", &p, &[Some(&sharp), Some(&colour), Some(&out)], groups2(points.len(), 1, [16, 16]));
+        let got = cx.read_rgb(&out, points.len(), 1);
+        for ((sharp, colour), got) in points.into_iter().zip(got.data) {
+            let want = sharp.with_colour_of(colour);
+            let off = (0..3).map(|c| (got[c] - want[c]).abs()).fold(0.0, f32::max);
+            assert!(off < 1e-5, "{sharp:?} {colour:?}: {got:?}, not {want:?}");
+        }
+    }
+
     /// The device scores Remove's candidate sources like the CPU and picks the same one.
     #[test]
     fn auto_source_picks_the_cpu_candidate() {

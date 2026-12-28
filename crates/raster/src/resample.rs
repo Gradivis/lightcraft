@@ -151,7 +151,8 @@ pub trait Pixel: Copy + Default + Send + Sync {
 /// How soon [`Pixel::with_colour_of`] stops scaling a colour with its brightness: the weights, beside the square of the
 /// colour's own brightness, of the square of the change and of that of the noise seen in the colour; then how many times
 /// further above zero than its lowest channel is below the strongest one may be for all of that to count as noise; and by how
-/// many times as much as the strongest channel, or the brightness, moved the scaling may move that channel.
+/// many times as much as the strongest channel, or the brightness, moved the scaling may move that channel (unless another
+/// would end up below zero).
 pub const COLOUR_FADE: [f32; 4] = [0.25, 16.0, 6.0, 1.5];
 
 /// Linear Rec.2020 `p` with the colour of `colour`: `colour` scaled with the brightness, and what is still missing of the
@@ -172,7 +173,8 @@ pub const COLOUR_FADE: [f32; 4] = [0.25, 16.0, 6.0, 1.5];
 /// brightness did where that is more. Clean detail moves it by as much as the scaling does, and is kept.
 ///
 /// Nor is a channel taken below zero in a colour that has none there (fine dark stripes on a saturated light). In one that has,
-/// noise, it may get twice as far below: held to where it was, noise would be cut back on that side alone and tint black.
+/// noise, it may get twice as far below: held to where it was, noise would be cut back on that side alone and tint black. This
+/// comes last, and may take the strongest channel down further than the limit above.
 #[inline]
 fn colour_on(p: [f32; 3], colour: [f32; 3]) -> [f32; 3] {
     let luma = |p: [f32; 3]| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2];

@@ -152,6 +152,7 @@ fn resize_colour(@builtin(global_invocation_id) g: vec3<u32>) {
         let by = d * f / (f * f + bitcast<f32>(pu(2u)) * d * d + bitcast<f32>(pu(3u)) * n * n);
         scale = 1.0 + min(max(by, -limit), limit);
     }
+    // (last: it may take the strongest channel down further than `limit`)
     if (from_ > least) {
         scale = min(scale, max(to - 2.0 * below, 0.0) / (from_ - least));
     }
