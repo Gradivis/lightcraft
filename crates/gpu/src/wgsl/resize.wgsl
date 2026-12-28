@@ -121,7 +121,7 @@ fn resize_held_v(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 
 // The colour of the second picture (`table`, as f32 bits) laid on the brightness of the first (`resample::colour_on`).
-// P: w, h, least and most scale (f32 bits).
+// P: w, h, `COLOUR_FADE` (f32 bits).
 @compute @workgroup_size(16, 16)
 fn resize_colour(@builtin(global_invocation_id) g: vec3<u32>) {
     let w = pu(0u);
@@ -131,11 +131,25 @@ fn resize_colour(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = (g.y * w + g.x) * 3u;
     let luma = vec3<f32>(0.2627, 0.678, 0.0593);
     let colour = vec3<f32>(bitcast<f32>(table[i]), bitcast<f32>(table[i + 1u]), bitcast<f32>(table[i + 2u]));
-    let to = dot(luma, vec3<f32>(src[i], src[i + 1u], src[i + 2u]));
+    let sharp = vec3<f32>(src[i], src[i + 1u], src[i + 2u]);
+    let to = dot(luma, sharp);
     let from_ = dot(luma, colour);
+    let least = min(min(colour.x, colour.y), colour.z);
+    let change = to - from_;
+    let below = min(least, 0.0);
     var scale = 1.0;
     if (from_ > 0.0) {
-        scale = clamp(to / from_, bitcast<f32>(pu(2u)), bitcast<f32>(pu(3u)));
+        let part = min(bitcast<f32>(pu(4u)) * -below / max(max(colour.x, colour.y), colour.z), 1.0);
+        let off = abs(sharp - colour * clamp(to / from_, 0.0, 4.0));
+        let noise = min(-below * (part * part) * (part * part), max(max(off.x, off.y), off.z));
+        let unit = max(max(from_, abs(change)), noise);
+        let f = from_ / unit;
+        let d = change / unit;
+        let n = noise / unit;
+        scale = 1.0 + d * f / (f * f + bitcast<f32>(pu(2u)) * d * d + bitcast<f32>(pu(3u)) * n * n);
+    }
+    if (from_ > least) {
+        scale = min(scale, max(to - 2.0 * below, 0.0) / (from_ - least));
     }
     let out = colour * scale + vec3<f32>(to - from_ * scale);
     dst[i] = out.x;

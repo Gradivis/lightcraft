@@ -148,16 +148,47 @@ pub trait Pixel: Copy + Default + Send + Sync {
     }
 }
 
-/// How far [`Pixel::with_colour_of`] scales a colour to its new brightness; the rest is added as grey, so a colour of next to
-/// no brightness (noise round black) isn't multiplied up.
-pub const COLOUR_SCALE: (f32, f32) = (0.5, 2.0);
+/// How soon [`Pixel::with_colour_of`] stops scaling a colour with its brightness: the weights, beside the square of the
+/// colour's own brightness, of the square of the change and of that of the noise seen in the colour; then how many times
+/// further above zero than its lowest channel is below the strongest one may be for all of that to count as noise.
+pub const COLOUR_FADE: [f32; 3] = [0.25, 16.0, 6.0];
 
-/// Linear Rec.2020 `p` with the colour of `colour`: `colour` scaled, then moved, to the brightness of `p`.
+/// Linear Rec.2020 `p` with the colour of `colour`: `colour` scaled with the brightness, and what is still missing of the
+/// brightness of `p` added as grey.
+///
+/// A colour well clear of black is scaled by the ratio of the two brightnesses (within a sixteenth for a change of up to a
+/// half, and closer the smaller it is). Round black both are noise, their ratio is anything at all, and scaling by it would
+/// multiply the colour noise by a random factor from pixel to pixel; so the scale goes back to 1 as the brightness gets small
+/// beside the change in it, or beside the noise. All of them shrink together with the exposure, so no level of noise is assumed,
+/// and the scale has no steps.
+///
+/// The noise shows as a channel below zero. But a clean colour outside Rec.2020 (a blue or cyan LED) has one too, and must keep
+/// its detail: there it is a small part of the strongest channel, or `p` is the same colour, only darker or lighter. Noise has
+/// neither, so it is counted for no more than both allow. (The brightness can't tell: a strong blue has next to none.)
+///
+/// Nor is a channel taken below zero in a colour that has none there (fine dark stripes on a saturated light). In one that has,
+/// noise, it may get twice as far below: held to where it was, noise would be cut back on that side alone and tint black.
 #[inline]
 fn colour_on(p: [f32; 3], colour: [f32; 3]) -> [f32; 3] {
     let luma = |p: [f32; 3]| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2];
     let (to, from) = (luma(p), luma(colour));
-    let scale = if from > 0.0 { (to / from).clamp(COLOUR_SCALE.0, COLOUR_SCALE.1) } else { 1.0 };
+    let least = colour[0].min(colour[1]).min(colour[2]);
+    let (change, below) = (to - from, least.min(0.0));
+    let mut scale = 1.0;
+    if from > 0.0 {
+        let [weigh_change, weigh_noise, times] = COLOUR_FADE;
+        let part = (times * -below / colour[0].max(colour[1]).max(colour[2])).min(1.0);
+        let ratio = (to / from).clamp(0.0, 4.0);
+        let off = |c: usize| (p[c] - colour[c] * ratio).abs();
+        let noise = (-below * (part * part) * (part * part)).min(off(0).max(off(1)).max(off(2)));
+        // (in parts of the largest of the three, whose square may be out of range)
+        let unit = from.max(change.abs()).max(noise);
+        let (f, d, n) = (from / unit, change / unit, noise / unit);
+        scale += d * f / (f * f + weigh_change * d * d + weigh_noise * n * n);
+    }
+    if from > least {
+        scale = scale.min((to - 2.0 * below).max(0.0) / (from - least));
+    }
     let grey = to - from * scale;
     colour.map(|v| v * scale + grey)
 }
@@ -550,15 +581,19 @@ mod tests {
         }
     }
 
-    /// The colour comes from a filter with no lobes, so a coloured lamp leaves no tint of its opposite beside it.
+    /// The colour comes from a filter with no lobes, so a coloured light leaves no tint of its opposite beside it: bright ones,
+    /// and ones no brighter than the lobes count in full, on a textured wall (a flat one hides a rim: it is out of its range).
     #[test]
     fn held_lanczos_draws_no_coloured_rim_round_a_coloured_light() {
-        let wall = [0.03f32; 3];
+        let (wall, _) = lamps(1.0);
         let lit = |x: usize, y: usize| (30..42).contains(&(x % 60)) && (20..33).contains(&(y % 60));
-        let img = Image::from_fn(480, 360, |x, y| if lit(x, y) { [20.0, 0.5, 0.1] } else { wall });
-        for (w, h) in [(430, 322), (240, 180), (120, 90)] {
-            let r = resize(&img, w, h, Filter::Lanczos3Held);
-            assert!(r.data.iter().all(|p| p[0] > 0.999 * p[1] && p[0] > 0.999 * p[2] && p.iter().all(|v| v.is_finite())), "{w}x{h}");
+        for light in [[20.0, 0.5, 0.1], [0.12, 0.03, 0.03]] {
+            let img = Image::from_fn(480, 360, |x, y| if lit(x, y) { light } else { wall.get(x, y) });
+            for (w, h) in [(430, 322), (240, 180), (120, 90)] {
+                let r = resize(&img, w, h, Filter::Lanczos3Held);
+                let rim = r.data.iter().map(|p| p[1].max(p[2]) / p[0] - 1.0).fold(0.0, f32::max);
+                assert!(rim < 0.001, "{light:?}, {w}x{h}: {rim} more green or blue than red");
+            }
         }
     }
 
@@ -574,6 +609,181 @@ mod tests {
                 assert!(p.iter().all(|v| v.abs() <= 4.0 * most), "{sharp:?} {colour:?}: {p:?}");
             }
         }
+    }
+
+    /// Normal noise of spread 1, of its own in every channel.
+    fn gaussian(x: usize, y: usize, c: usize) -> f32 {
+        let even = |k: usize| {
+            let mut n =
+                (x as u32).wrapping_mul(0x9e37_79b9) ^ (y as u32).wrapping_mul(0x85eb_ca6b) ^ (2 * c as u32 + k as u32).wrapping_mul(0xc2b2_ae35);
+            n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
+            n = (n ^ (n >> 12)).wrapping_mul(0x297a_2d39);
+            ((n ^ (n >> 15)) as f32 + 0.5) / u32::MAX as f32
+        };
+        (-2.0 * even(1).ln()).max(0.0).sqrt() * (std::f32::consts::TAU * even(2)).cos()
+    }
+
+    /// The spread of colour (each channel less the luminance), summed over the channels.
+    fn colour_spread(img: &Image<[f32; 3]>) -> f64 {
+        let y = |p: &[f32; 3]| f64::from(0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2]);
+        let n = img.len() as f64;
+        (0..3)
+            .map(|c| {
+                let of = |p: &[f32; 3]| f64::from(p[c]) - y(p);
+                let mean = img.data.iter().map(of).sum::<f64>() / n;
+                (img.data.iter().map(|p| (of(p) - mean).powi(2)).sum::<f64>() / n).sqrt()
+            })
+            .sum()
+    }
+
+    /// Round black the brightness is all noise, above and below zero, and says nothing of how strong the colour is: scaling the
+    /// colour by it multiplied the colour noise by up to 1.4.
+    #[test]
+    fn held_lanczos_keeps_colour_noise_down_in_black() {
+        for tint in [[1.0f32; 3], [0.7, 1.0, 2.6]] {
+            for (signal, most) in [(0.0f32, 1.05), (0.5, 1.1), (1.0, 1.03), (2.0, 0.98), (8.0, 0.98)] {
+                let img = Image::from_fn(480, 360, |x, y| std::array::from_fn(|c| 0.006 * (signal * tint[c] + gaussian(x, y, c))));
+                for (w, h) in [(430, 322), (335, 251), (240, 180), (120, 90)] {
+                    let [soft, held] = [Filter::Mitchell, Filter::Lanczos3Held].map(|f| colour_spread(&resize(&img, w, h, f)));
+                    println!("tint {tint:?}, signal {signal} of the noise, {w}x{h}: colour noise {:.3} of Mitchell's", held / soft);
+                    assert!(held <= most * soft, "tint {tint:?}, signal {signal}, {w}x{h}: {:.3} of Mitchell's", held / soft);
+                }
+            }
+        }
+    }
+
+    /// Noise round black has no colour on average, and gets none.
+    #[test]
+    fn held_lanczos_gives_noise_round_black_no_tint() {
+        let img = Image::from_fn(720, 480, |x, y| [0, 1, 2].map(|c| 0.006 * gaussian(x, y, c)));
+        for (w, h) in [(645, 430), (360, 240), (180, 120)] {
+            let r = resize(&img, w, h, Filter::Lanczos3Held);
+            let mean = |c: usize| r.data.iter().map(|p| f64::from(p[c])).sum::<f64>() / r.len() as f64 / 0.006;
+            println!("{w}x{h}: red {:.4}, blue {:.4} of the noise over green", mean(0) - mean(1), mean(2) - mean(1));
+            assert!((mean(0) - mean(1)).abs() < 0.035 && (mean(2) - mean(1)).abs() < 0.035, "{w}x{h}");
+        }
+    }
+
+    /// Dark stripes on a saturated light, finer than an output pixel: the colour goes down with the brightness, so the channels
+    /// the light has next to nothing of don't end up below zero.
+    #[test]
+    fn held_lanczos_takes_no_channel_below_zero_in_fine_dark_stripes() {
+        let pictures: [fn(usize, usize) -> [f32; 3]; 3] = [
+            |x, _| if x % 5 < 2 { [0.02, 0.001, 0.0005] } else { [1.0, 0.03, 0.01] },
+            |x, y| if (x + y) % 3 < 1 { [0.01, 0.0005, 0.0] } else { [2.0, 0.02, 0.0] },
+            |x, y| if (x + 2 * y) % 7 < 3 { [0.0, 0.001, 0.02] } else { [0.0, 0.02, 1.5] },
+        ];
+        for (i, picture) in pictures.into_iter().enumerate() {
+            let img = Image::from_fn(480, 360, picture);
+            for (w, h) in [(430, 322), (335, 251), (240, 180), (180, 135), (120, 90)] {
+                let r = resize(&img, w, h, Filter::Lanczos3Held);
+                let below = r.data.iter().flatten().filter(|v| **v < -1e-6).count();
+                assert_eq!(below, 0, "picture {i}, {w}x{h}");
+            }
+        }
+    }
+
+    /// Clean lights outside Rec.2020 (blue, cyan, red, green and magenta LEDs) have a channel below zero without any noise.
+    const OUTSIDE: [[f32; 3]; 6] =
+        [[-0.05, 0.02, 1.0], [-0.02, 0.06, 0.9], [-0.3, 0.6, 0.9], [1.0, -0.05, -0.02], [-0.25, 1.0, -0.08], [0.8, -0.1, 0.9]];
+
+    /// A light outside Rec.2020 keeps the detail a grey one has, in its strongest channel too, clean or with a little noise.
+    #[test]
+    fn held_lanczos_keeps_the_detail_of_colours_outside_the_gamut() {
+        for (depth, noise) in [(0.15, 0.0), (0.4, 0.0), (0.4, 0.03)] {
+            let texture = |x: usize, y: usize| 1.0 + depth * gaussian(x, y, 0).clamp(-2.0, 2.0);
+            for (w, h) in [(430, 322), (240, 180), (120, 90)] {
+                let spread = |colour: [f32; 3], c: usize, f: Filter| {
+                    let at = |x: usize, y: usize| [0, 1, 2].map(|c| colour[c] * texture(x, y) + noise * gaussian(x, y, c + 1));
+                    let r = resize(&Image::from_fn(480, 360, at), w, h, f);
+                    let mean = r.data.iter().map(|p| f64::from(p[c])).sum::<f64>() / r.len() as f64;
+                    (r.data.iter().map(|p| (f64::from(p[c]) - mean).powi(2)).sum::<f64>() / r.len() as f64).sqrt()
+                };
+                let gain = |colour, c| spread(colour, c, Filter::Lanczos3Held) / spread(colour, c, Filter::Mitchell);
+                let grey = gain([1.0; 3], 0);
+                for colour in OUTSIDE {
+                    let strongest = (0..3).max_by(|a, b| colour[*a].total_cmp(&colour[*b])).unwrap();
+                    let of = gain(colour, strongest);
+                    println!("{colour:?}, texture {depth}, noise {noise}, {w}x{h}: detail {of:.3} of Mitchell's, grey {grey:.3}");
+                    assert!(of > 0.97 * grey, "{colour:?}, texture {depth}, noise {noise}, {w}x{h}: {of:.3}, grey {grey:.3}");
+                }
+            }
+        }
+    }
+
+    /// How much [`colour_on`] scales `colour` for a sharp pixel of the same colour `ratio` times as bright.
+    fn scale_at(colour: [f32; 3], ratio: f32) -> f32 {
+        let p = colour.map(|v| ratio * v).with_colour_of(colour);
+        (p[0] - p[2]) / (colour[0] - colour[2])
+    }
+
+    /// Dark and light detail in a clean colour outside Rec.2020 scale it as they do one inside, and no change makes a colour more
+    /// than twice as strong.
+    #[test]
+    fn clean_colours_outside_the_gamut_scale_with_the_brightness() {
+        let inside = [0.4, 0.2, 0.1];
+        for ratio in [0.2, 0.5, 0.7, 0.9, 1.1, 1.4, 1.8] {
+            for colour in OUTSIDE {
+                let (scale, same) = (scale_at(colour, ratio), scale_at(inside, ratio));
+                assert!((scale - same).abs() < 0.03, "{colour:?} at {ratio}: {scale}, inside {same}");
+            }
+        }
+        for ratio in [2.0, 3.0, 5.0, 100.0] {
+            let scale = scale_at(inside, ratio);
+            assert!(scale < 2.001, "{ratio}: {scale}");
+        }
+    }
+
+    /// The exposure changes nothing, from next to nothing to values whose squares are out of range.
+    #[test]
+    fn colour_is_laid_on_the_same_at_any_exposure() {
+        for i in 0..10_000 {
+            let at = |k: usize| [0, 1, 2].map(|c| (i % 4) as f32 + gaussian(i, k, c));
+            let (sharp, colour) = (at(0), at(1));
+            let one = sharp.with_colour_of(colour);
+            for by in [1e-30f32, 1e-20, 1e20, 1e30, 1e37] {
+                let p = sharp.map(|v| v * by).with_colour_of(colour.map(|v| v * by)).map(|v| v / by);
+                assert!((0..3).all(|c| (p[c] - one[c]).abs() < 1e-3), "{sharp:?} {colour:?} times {by}: {p:?}, {one:?}");
+            }
+        }
+        for (to, from) in [(2e19f32, 3e19f32), (1e30, 2e30), (5e37, 1e37), (1e-38, 2e-38)] {
+            let p = [to; 3].with_colour_of([from; 3]);
+            assert!(p[0].is_finite() && p[0] == p[1] && p[1] == p[2] && (p[0] / to - 1.0).abs() < 1e-3, "{to} {from}: {p:?}");
+        }
+    }
+
+    /// The rule itself, over colours of every strength, round black too: brightness exact, greys grey, alpha untouched, no channel
+    /// below zero in a colour that has none there, colour in step with the brightness where there is some, and no jump between
+    /// neighbouring values.
+    #[test]
+    fn colour_is_laid_on_evenly_from_black_to_light() {
+        let y = |p: [f32; 3]| 0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2];
+        for i in 0..200_000usize {
+            let size = 10f32.powi((i % 7) as i32 - 5);
+            let at = |k: usize| [0, 1, 2].map(|c| size * ((i / 7 % 4) as f32 + gaussian(i, k, c)));
+            let (sharp, colour) = (at(0), at(1));
+            let p = sharp.with_colour_of(colour);
+            let big = sharp.iter().chain(&colour).fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!((y(p) - y(sharp)).abs() <= 1e-5 * big, "{sharp:?} {colour:?}: {p:?}");
+            let least = (2.0 * colour.iter().fold(0.0f32, |m, v| m.min(*v))).min(y(sharp));
+            assert!(p.iter().all(|v| *v >= least - 1e-5 * big), "{sharp:?} {colour:?}: {p:?}");
+            let step = size * 1e-3;
+            let nudged = sharp.map(|v| v + step).with_colour_of(colour.map(|v| v - step));
+            let jump = p.iter().zip(nudged).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(jump < 0.05 * big, "{sharp:?} {colour:?}: {p:?}, then {nudged:?}");
+            let grey = sharp.with_colour_of([colour[0]; 3]);
+            assert!(grey[0] == grey[1] && grey[1] == grey[2], "{grey:?}");
+            let [r, g, b, a] = [sharp[0], sharp[1], sharp[2], 0.3].with_colour_of([colour[0], colour[1], colour[2], 0.9]);
+            assert_eq!(([r, g, b], a), (p, 0.3));
+        }
+        let colour = [0.4f32, 0.2, 0.1];
+        for ratio in [0.5f32, 0.7, 0.9, 1.1, 1.3, 1.6] {
+            let p = [ratio * y(colour); 3].with_colour_of(colour);
+            let scale = (p[0] - y(p)) / (colour[0] - y(colour));
+            assert!((scale / ratio - 1.0).abs() < 1.0 / 16.0, "{ratio}: {scale}, {p:?}");
+        }
+        assert_eq!([0.0f32; 3].with_colour_of([0.0; 3]), [0.0; 3]);
+        assert!([1e-30f32; 3].with_colour_of([2e-30, 1e-30, 1e-30]).iter().all(|v| v.is_finite()));
     }
 
     #[test]
