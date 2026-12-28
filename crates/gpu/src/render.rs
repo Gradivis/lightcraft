@@ -53,7 +53,7 @@ struct Entry {
     sampled: Arc<Buf>,
     lin: Option<(u64, Arc<Buf>)>,
     planes: Planes,
-    /// The planes of the brush parts, and of the gradients under a warp, the last finished render used.
+    /// The planes of the brush parts, the gradients under a warp and the found parts the last finished render used.
     brushes: Vec<Arc<BrushPlane>>,
     /// Point Color's guide, if the last finished render used one.
     guide: Option<Arc<PointGuide>>,
@@ -115,13 +115,15 @@ fn same_one<T>(a: Option<&Weak<T>>, b: Option<&Weak<T>>) -> bool {
 }
 
 /// The alpha plane of one part of a mask (after the part's invert, before it is combined), with
-/// everything it was drawn from: a part that never reads the photo's pixels ([`keeps_plane`]).
+/// everything it was drawn from (see [`keeps_plane`]).
 struct BrushPlane {
     /// The frame its shape was placed in ([`Frame::for_mask`]).
     frame: Frame,
     size: (usize, usize),
     invert: bool,
     shape: MaskShape,
+    /// The image a found part's edges follow (`Plan::lin_key`); `None` for a part that never reads the photo.
+    photo: Option<u64>,
     plane: Arc<Buf>,
 }
 
@@ -157,8 +159,8 @@ impl BrushPlanes {
     }
 
     /// The plane of this part if it was drawn before from exactly these inputs.
-    fn find(&mut self, frame: &Frame, size: (usize, usize), invert: bool, shape: &MaskShape) -> Option<Arc<Buf>> {
-        let same = |b: &&Arc<BrushPlane>| b.size == size && b.invert == invert && b.frame == *frame && b.shape == *shape;
+    fn find(&mut self, frame: &Frame, size: (usize, usize), invert: bool, shape: &MaskShape, photo: Option<u64>) -> Option<Arc<Buf>> {
+        let same = |b: &&Arc<BrushPlane>| b.photo == photo && b.size == size && b.invert == invert && b.frame == *frame && b.shape == *shape;
         let Some(hit) = self.keep.iter().chain(&self.had).find(same).cloned() else {
             self.drawn += 1;
             return None;
@@ -1950,8 +1952,14 @@ fn keeps_plane(shape: &MaskShape, warped: bool) -> bool {
     match shape {
         MaskShape::Brush { strokes } => !strokes.iter().any(|st| st.auto_mask),
         MaskShape::Linear { .. } | MaskShape::Radial { .. } => warped,
-        _ => false,
+        _ => is_found(shape),
     }
+}
+
+/// A stored segmentation. It is drawn on the CPU, and where its grid is coarser than the picture its edges follow the
+/// photo's brightness before exposure (`masks::sample_seg`): nothing else of the photo.
+fn is_found(shape: &MaskShape) -> bool {
+    matches!(shape, MaskShape::Object { seg, detail, .. } | MaskShape::Prompt { seg, detail, .. } if seg.is_some() || !detail.is_empty())
 }
 
 /// Evaluate the masks (`lightcraft_pipeline::masks::evaluate`): their alpha planes (concatenated,
@@ -2003,7 +2011,8 @@ fn masks(
             first = false;
             let k = [n as u32, 0, mi as u32, op];
             let keeps = keeps_plane(&comp.shape, warped);
-            if keeps && let Some(b) = brushes.find(frame, (w, h), comp.invert, &comp.shape) {
+            let photo = is_found(&comp.shape).then_some(plan.lin_key);
+            if keeps && let Some(b) = brushes.find(frame, (w, h), comp.invert, &comp.shape, photo) {
                 cx.run("combine", &k, &[None, None, None, Some(&b), Some(&alpha)], groups1(n));
                 continue;
             }
@@ -2107,7 +2116,12 @@ fn masks(
                 }
                 None => {
                     // no kernel: evaluate on the CPU
-                    let img = host.lin.get_or_insert_with(|| Arc::new(cx.read_rgb(lin, w, h))).clone();
+                    let img = if is_found(&comp.shape) {
+                        // (it reads the brightness alone: the colours stay where they are)
+                        Arc::new(Rgb32f::new(0, 0))
+                    } else {
+                        host.lin.get_or_insert_with(|| Arc::new(cx.read_rgb(lin, w, h))).clone()
+                    };
                     let l = host.log_l.get_or_insert_with(|| Arc::new(cx.read_plane(&prep.log_l, w, h))).clone();
                     let mut v = lightcraft_pipeline::masks::shape_alpha(&comp.shape, frame, w, h, &img, &l, ev, plan.mattes.as_deref());
                     if comp.invert {
@@ -2120,7 +2134,14 @@ fn masks(
             let cbuf = plane.as_deref().unwrap_or(&comp_plane);
             cx.run("combine", &k, &[None, None, None, Some(cbuf), Some(&alpha)], groups1(n));
             if keep && let Some(plane) = plane {
-                brushes.add(Arc::new(BrushPlane { frame: frame.clone(), size: (w, h), invert: comp.invert, shape: comp.shape.clone(), plane }));
+                brushes.add(Arc::new(BrushPlane {
+                    frame: frame.clone(),
+                    size: (w, h),
+                    invert: comp.invert,
+                    shape: comp.shape.clone(),
+                    photo,
+                    plane,
+                }));
             }
         }
         if m.refine > 0.0 {
