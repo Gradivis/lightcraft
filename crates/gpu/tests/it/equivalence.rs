@@ -1094,6 +1094,66 @@ fn hsl1_colour_mixer_matches_on_both() {
     }
 }
 
+/// GRADE1 and VIB1 (LightTable fork process V1011, temporary): Color Grading's curves and Vibrance are the same on the GPU
+/// on every hue, pale to saturated and dark to past white, alone, with the other colour tools, under Point Color, in black
+/// and white and in HDR; V1010 keeps the OkLab wheels.
+#[test]
+fn grade1_and_vib1_match_on_both() {
+    if !gpu() {
+        return;
+    }
+    let src = Arc::new(Rgb32f::from_fn(360, 240, |x, y| {
+        let (h, s) = (x as f32 / 60.0, [0.02, 0.3, 0.7, 0.98][y / 60]);
+        let v = 0.001 * 2f32.powf((y % 60) as f32 / 5.0);
+        [5.0f32, 3.0, 1.0].map(|n| {
+            let k = (n + h) % 6.0;
+            v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+        })
+    }));
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let req = RenderRequest::fit(360, 240);
+    let wheel = |hue, sat, lum| lightcraft_develop::Wheel { hue, sat, lum };
+    let split = lightcraft_develop::ColorGrading {
+        shadows: wheel(40.0, 20.0, 0.0),
+        highlights: wheel(210.0, 5.0, 0.0),
+        blending: 100.0,
+        ..Default::default()
+    };
+    let all = lightcraft_develop::ColorGrading {
+        shadows: wheel(211.0, 60.0, 30.0),
+        midtones: wheel(120.0, 45.0, -30.0),
+        highlights: wheel(43.0, 100.0, -50.0),
+        global: wheel(300.0, 30.0, 40.0),
+        blending: 30.0,
+        balance: 40.0,
+    };
+    for process in [Process::V1010, Process::V1011] {
+        for (name, grading, vibrance) in [
+            ("split toning", split, -30.0),
+            ("all", all, 45.0),
+            ("wheels", all, 0.0),
+            ("vibrance down", Default::default(), -100.0),
+            ("vibrance up", Default::default(), 100.0),
+        ] {
+            let mut s = DevelopSettings { process: process.version(), grading, ..Default::default() };
+            s.color.vibrance = vibrance;
+            check(&format!("grade1 {name} {process:?}"), &src, &info, &s, &req);
+            let mut hdr = s.clone();
+            hdr.hdr.enabled = true;
+            check_hdr(&format!("grade1 {name} {process:?}, hdr"), &src, &info, &hdr, &req, true);
+            let mut bw = s.clone();
+            bw.treatment = lightcraft_develop::Treatment::Bw;
+            bw.bw_mix.orange = 30.0;
+            check(&format!("grade1 {name} {process:?}, black and white"), &src, &info, &bw, &req);
+            s.color.saturation = -25.0;
+            s.mixer.green = lightcraft_develop::Hsl { hue: -80.0, sat: -30.0, lum: 15.0 };
+            check(&format!("grade1 {name} {process:?}, colour tools"), &src, &info, &s, &req);
+            s.point_colors.push(lightcraft_develop::PointColor { hue: 80.0, hue_shift: 40.0, ..Default::default() });
+            check(&format!("grade1 {name} {process:?}, point color"), &src, &info, &s, &req);
+        }
+    }
+}
+
 /// Black pixels have no hue. The GPU's `atan2(0, 0)` is undefined (NaN on some GPUs), which made
 /// every exactly black pixel NaN once a colour tool ran, and a lightening vignette then showed it:
 /// the CPU lifted the black corners, the GPU left them black.

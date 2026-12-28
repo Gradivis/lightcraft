@@ -108,7 +108,7 @@ pub(crate) struct PointGuide {
     /// The mixer, which comes before the samples.
     mixer: ColorOps,
     /// What comes after them.
-    after: craft_develop::colorops::ColorOps,
+    after: ColorOps,
     /// OkLab, per output pixel.
     at: Vec<[f32; 3]>,
 }
@@ -119,10 +119,7 @@ impl PointGuide {
         if fp.ops.points.is_empty() {
             return None;
         }
-        let mut after = fp.ops.0.clone();
-        after.points = Vec::new();
-        after.mixer = false;
-        Some(PointGuide { mixer: before_points(&fp.ops), after, at: seen(p, fp, exact) })
+        Some(PointGuide { mixer: before_points(&fp.ops), after: fp.ops.after_points(), at: seen(p, fp, exact) })
     }
 
     /// [`ColorOps::apply`] of output pixel `i`. The colour it is compared by goes through the samples too, so each
@@ -189,6 +186,7 @@ fn before_points(ops: &ColorOps) -> ColorOps {
     let mut mixer = ops.clone();
     mixer.0.points = Vec::new();
     (mixer.0.vibrance, mixer.0.saturation, mixer.0.bw, mixer.0.grading) = (0.0, 0.0, None, None);
+    (mixer.2, mixer.3) = (None, None);
     mixer
 }
 

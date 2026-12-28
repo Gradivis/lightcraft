@@ -415,6 +415,76 @@ fn hsl_odds(x: f32, g: f32, k: f32) -> f32 {
     return select(x * g, x * g / (1.0 + (g - 1.0) * k * x), x > 0.0);
 }
 
+// `hsl_mixer::hue`, degrees 0..360.
+fn pro_hue(p: vec3<f32>, hi: f32, chroma: f32) -> f32 {
+    var h = 0.0;
+    if (hi == p.x) {
+        h = (p.y - p.z) / chroma;
+    } else if (hi == p.y) {
+        h = 2.0 + (p.z - p.x) / chroma;
+    } else {
+        h = 4.0 + (p.x - p.y) / chroma;
+    }
+    return min(select(h, h + 6.0, h < 0.0) * 60.0, 359.999);
+}
+
+// VIB1 (LightTable fork process V1011, temporary): one polynomial of `vibrance::Vibrance::apply`.
+fn vib_poly(k: u32, e: f32, s: f32) -> f32 {
+    return pf(k) + pf(k + 1u) * s + e * (pf(k + 2u) + pf(k + 3u) * s + e * (pf(k + 4u) + pf(k + 5u) * s));
+}
+
+// `vibrance::Vibrance::apply`: linear Rec.2020 in and out.
+fn vibrant(rgb: vec3<f32>) -> vec3<f32> {
+    let p = mul3(PRO_FROM_2020, rgb);
+    let hi = max(p.x, max(p.y, p.z));
+    let chroma = hi - min(p.x, min(p.y, p.z));
+    if (!(hi > 0.0 && chroma > 1e-6 * hi)) {
+        return rgb;
+    }
+    let own = chroma / hi;
+    let e = sqrt(min(hi, 1.0));
+    let s = min(own, 1.0);
+    var sat = vib_poly(F_VIB_SAT, e, s);
+    var peak = s * (1.0 - e * e) * vib_poly(F_VIB_PEAK, e, s);
+    if (pu(F_VIB) == 2u) {
+        var h = pro_hue(p, hi, chroma);
+        h = select(h, h - 360.0, h > 180.0);
+        let from_red = pf(F_VIB_HUES + 1u);
+        let to_skin = pf(F_VIB_HUES + 2u);
+        var t = (h - to_skin) / (pf(F_VIB_HUES + 3u) - to_skin);
+        if (h < from_red) {
+            t = (from_red - h) / (from_red - pf(F_VIB_HUES));
+        }
+        t = clamp(t, 0.0, 1.0);
+        let w = 1.0 - pf(F_VIB_SPARE) * (1.0 - t * t * (3.0 - 2.0 * t));
+        sat = max(sat, 0.0) * w;
+        peak = max(peak, 0.0) * sqrt(w);
+    } else {
+        sat = min(sat, 0.0);
+        peak = min(peak, 0.0);
+    }
+    let k = min(own * exp(sat), max(own, 1.0)) / chroma;
+    return mul3(PRO_TO_2020, hi * exp(peak) * (1.0 - k * (hi - p)));
+}
+
+// GRADE1 (LightTable fork process V1011, temporary): `grade_curves::GradeCurves::channel`.
+fn wheel_curve(c: u32, x: f32) -> f32 {
+    let t = sqrt(clamp(x, 0.0, 1.0)) * f32(GRADE_N);
+    let i = min(u32(t), GRADE_N - 1u);
+    let o = F_CURVED_ADD + c * (GRADE_N + 1u) + i;
+    let a = pf(o);
+    return x + a + (pf(o + 1u) - a) * (t - f32(i));
+}
+
+// `grade_curves::GradeCurves::apply`, last of the colour tools: linear Rec.2020 in and out.
+fn wheel_curves(rgb: vec3<f32>) -> vec3<f32> {
+    if (pu(F_CURVED) == 0u) {
+        return rgb;
+    }
+    let p = mul3(PRO_FROM_2020, rgb);
+    return mul3(PRO_TO_2020, vec3<f32>(wheel_curve(0u, p.x), wheel_curve(1u, p.y), wheel_curve(2u, p.z)));
+}
+
 // `hsl_mixer::HslMixer::apply`: linear Rec.2020 in and out.
 fn hsl_mixed(rgb: vec3<f32>) -> vec3<f32> {
     let p = mul3(PRO_FROM_2020, rgb);
@@ -424,15 +494,7 @@ fn hsl_mixed(rgb: vec3<f32>) -> vec3<f32> {
     if (!(hi > 0.0 && chroma > 1e-6 * hi)) {
         return rgb;
     }
-    var h = 0.0;
-    if (hi == p.x) {
-        h = (p.y - p.z) / chroma;
-    } else if (hi == p.y) {
-        h = 2.0 + (p.z - p.x) / chroma;
-    } else {
-        h = 4.0 + (p.x - p.y) / chroma;
-    }
-    h = min(select(h, h + 6.0, h < 0.0) * 60.0, 359.999);
+    var h = pro_hue(p, hi, chroma);
     // the bands on either side
     var i = 7u;
     while (i > 0u && pf(F_HSL_AT + i) > h) {
@@ -519,6 +581,9 @@ fn color_ops(i: u32, guided: bool, rgb: vec3<f32>, local_sat: f32, local_hue: f3
             seen = point_shift(k, seen, w);
         }
     }
+    if (pu(F_VIB) != 0u) {
+        lch = lch_of(oklab(vibrant(oklab_inv(vec3<f32>(lch.x, lch.y * cos(lch.z), lch.y * sin(lch.z))))));
+    }
     var l = lch.x;
     var c = lch.y;
     var h = lch.z;
@@ -561,7 +626,7 @@ fn color_ops(i: u32, guided: bool, rgb: vec3<f32>, local_sat: f32, local_hue: f3
             lab.x += pf(F_WHEELS + 3u * k + 2u) * wt;
         }
     }
-    return oklab_inv(lab);
+    return wheel_curves(oklab_inv(lab));
 }
 
 // `colorops::calibrate`: primaries matrix, then the shadows tint (luminance kept).

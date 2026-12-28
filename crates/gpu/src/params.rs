@@ -63,6 +63,15 @@ const FIELDS: &[(&str, usize)] = &[
     ("HSL_LUM", 8),
     ("HSL_AT", 8),
     ("HSL_K", 8),
+    // VIB1 and GRADE1 (LightTable fork process V1011, temporary): `ColorOps`'s fourth field, 1 below 0 and 2 above, its
+    // two polynomials, how much it spares and which hues; and its third: on, and what it adds per channel
+    ("VIB", 1),
+    ("VIB_SAT", 6),
+    ("VIB_PEAK", 6),
+    ("VIB_SPARE", 1),
+    ("VIB_HUES", 4),
+    ("CURVED", 1),
+    ("CURVED_ADD", 3 * (lightcraft_pipeline::grade_curves::N + 1)),
     ("NPC", 1),
     ("PC", 8 * POINT_WORDS),
     // Point Color's guide (`lightcraft_pipeline::point_guide`): its offset in the `masks` buffer (three words per pixel);
@@ -206,6 +215,13 @@ const AFTER_GUIDE: &[&str] = &[
     "BLENDING",
     "BALANCE",
     "SKIN",
+    "VIB",
+    "VIB_SAT",
+    "VIB_PEAK",
+    "VIB_SPARE",
+    "VIB_HUES",
+    "CURVED",
+    "CURVED_ADD",
     "VIG",
     "VIG_AMOUNT",
     "VIG_START",
@@ -508,6 +524,17 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         p.fs("HSL_LUM", &m.lum);
         p.fs("HSL_AT", &CENTRES);
         p.fs("HSL_K", &[SAT_UP, SAT_DARK, LUM_UP, LUM_POWER, LUM_DOWN.0, LUM_DOWN.1, LUM_DOWN_POWER, LUM_DOWN_WHITE]);
+    }
+    if let Some(v) = &ops.3 {
+        p.u("VIB", if v.up { 2 } else { 1 });
+        p.fs("VIB_SAT", &v.sat);
+        p.fs("VIB_PEAK", &v.peak);
+        p.f("VIB_SPARE", v.spare);
+        p.fs("VIB_HUES", &lightcraft_pipeline::vibrance::SPARED);
+    }
+    if let Some(g) = &ops.2 {
+        p.b("CURVED", true);
+        p.fs("CURVED_ADD", &g.add.concat());
     }
     p.u("NPC", ops.points.len().min(8) as u32);
     let pc: Vec<f32> = ops.points.iter().take(8).flat_map(|k| k.words()).collect();

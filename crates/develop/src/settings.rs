@@ -172,12 +172,16 @@ pub enum Process {
     /// fork (HSL1, temporary). `ProcessVersion(1009)` is taken by GAM2, on another branch: here it names none, and a saved
     /// 1009 renders as V1008.
     V1010,
+    /// V1010, with Color Grading as one curve per channel of linear ProPhoto RGB and Vibrance as Camera Raw applies them
+    /// (`lightcraft_pipeline::grade_curves`, `lightcraft_pipeline::vibrance`). A preset or a Camera Raw file that colours a
+    /// wheel and states no Blending means 100 (`presets::state_blending`). LightTable's fork (GRADE1 and VIB1, temporary).
+    V1011,
 }
 
 impl Process {
     /// Every process, oldest first (`ProcessVersion(9)` names none and renders as V8; 11 and 12 name none and
     /// render as V10; 20 to 1000 name none and render as V19; 1002 is reserved, names none and renders as V1001).
-    pub const ALL: [Process; 24] = [
+    pub const ALL: [Process; 25] = [
         Process::V1,
         Process::V2,
         Process::V3,
@@ -202,8 +206,9 @@ impl Process {
         Process::V1007,
         Process::V1008,
         Process::V1010,
+        Process::V1011,
     ];
-    pub const LATEST: Process = Process::V1010;
+    pub const LATEST: Process = Process::V1011;
 
     pub const fn version(self) -> ProcessVersion {
         match self {
@@ -231,6 +236,7 @@ impl Process {
             Process::V1007 => ProcessVersion(1007),
             Process::V1008 => ProcessVersion(1008),
             Process::V1010 => ProcessVersion(1010),
+            Process::V1011 => ProcessVersion(1011),
         }
     }
 }

@@ -189,6 +189,25 @@ pub fn deep_merge(base: &mut Value, patch: &Value) {
     }
 }
 
+/// GRADE1 (LightTable fork process V1011, temporary): `settings` of a preset or of a Camera Raw file as they mean on
+/// process `p`. Split toning from before Color Grading colours a wheel and states no Blending, which Camera Raw reads as
+/// 100, not as the panel's 50. Older processes keep the photo's own Blending: their wheels were not made for 100.
+///
+/// Not for a change of single settings (`develop.merge`, a paste, a sync), where Blending is missing because it stays.
+pub fn state_blending(settings: &Value, p: crate::Process) -> Cow<'_, Value> {
+    let coloured = |g: &Map<String, Value>| {
+        let on = |w: &Value| ["sat", "lum"].iter().any(|k| w.get(k).and_then(Value::as_f64).is_some_and(|v| v != 0.0));
+        ["shadows", "midtones", "highlights", "global"].iter().any(|w| g.get(*w).is_some_and(on))
+    };
+    let grading = settings.get("grading").and_then(Value::as_object);
+    if p < crate::Process::V1011 || !grading.is_some_and(|g| !g.contains_key("blending") && coloured(g)) {
+        return Cow::Borrowed(settings);
+    }
+    let mut settings = settings.clone();
+    settings["grading"]["blending"] = 100.0.into();
+    Cow::Owned(settings)
+}
+
 /// Apply a partial settings object with an amount (1.0 = 100 %): each setting it names is blended
 /// from `s`'s value by the same rules as a preset ([`interpolate_object`]). Out-of-range values are
 /// clamped through the control specs, as every merge does ([`DevelopSettings::merged`]). At 0 %
@@ -229,6 +248,7 @@ const REPAIR_KEYS: [&str; 3] = ["masks", "spots", "red_eye"];
 /// photo's current value, edits included. Pixel repairs compose on the photo's own values, as they
 /// always have.
 fn compose_named(current: &DevelopSettings, original: &DevelopSettings, settings: &Value, amount: f64) -> DevelopSettings {
+    let settings = &*state_blending(settings, current.process.process());
     // At 100 % the preset's own values apply as they are, and `original` is not read. The presets
     // panel calls this for every visible row on every frame, so the scaling base is built below only.
     if (amount - 1.0).abs() < 1e-9 {
@@ -457,6 +477,37 @@ fn add_masks(out: &mut DevelopSettings, masks: &[Value], amount: f64) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// GRADE1 (process V1011): split toning that states no Blending means 100, as in Camera Raw, at any amount; a preset
+    /// that states it, one that colours no wheel, a paste, and every older process keep what they did.
+    #[test]
+    fn a_missing_blending_means_100_from_v1011_on() {
+        let preset = |grading: Value| Preset {
+            id: "p".into(),
+            name: "p".into(),
+            group: String::new(),
+            settings: json!({"grading": grading}),
+            favorite: false,
+            builtin: false,
+        };
+        let split = json!({"balance": 0.0, "highlights": {"hue": 210.0, "sat": 5.0}, "shadows": {"hue": 40.0, "sat": 20.0}});
+        let on = |p: crate::Process| DevelopSettings { process: p.version(), ..Default::default() };
+        let new = on(crate::Process::V1011);
+        let blending = |g: Value, s: &DevelopSettings, amount: f64| preset(g).apply(s, amount).grading.blending;
+        assert_eq!(blending(split.clone(), &new, 1.0), 100.0);
+        assert_eq!(blending(split.clone(), &new, 0.5), 75.0, "it fades in with the rest");
+        assert_eq!(preset(split.clone()).apply(&new, 0.0), new, "0 % changes nothing");
+        for p in crate::Process::ALL.into_iter().filter(|p| *p < crate::Process::V1011) {
+            assert_eq!(blending(split.clone(), &on(p), 1.0), 50.0, "{p:?}");
+        }
+        let mut stated = split.clone();
+        stated["blending"] = json!(20.0);
+        assert_eq!(blending(stated, &new, 1.0), 20.0);
+        let none = json!({"balance": 0.0, "shadows": {"hue": 40.0, "sat": 0.0}, "global": {"hue": 0.0, "sat": 0.0, "lum": 0.0}});
+        assert_eq!(blending(none, &new, 1.0), 50.0, "no wheel is coloured");
+        assert_eq!(blending(json!({"midtones": {"lum": -5.0}}), &new, 1.0), 100.0);
+        assert_eq!(apply_partial(&new, &json!({"grading": {"shadows": {"sat": 20.0}}}), 1.0).grading.blending, 50.0, "a paste or a slider");
+    }
 
     /// Copying the Channel Mixer group carries the channel mixer, and pasting an untouched one resets a mixed photo,
     /// though the identity isn't otherwise written (issue #2158).

@@ -40,6 +40,7 @@ pub mod dust;
 pub mod finish;
 pub mod geometry;
 pub mod glow;
+pub mod grade_curves;
 pub mod hsl_mixer;
 pub mod lens_blur;
 pub mod light_v3;
@@ -65,6 +66,7 @@ pub mod straighten;
 pub mod tone;
 pub mod transform;
 pub mod upright;
+pub mod vibrance;
 pub mod visualize;
 
 pub use curve::{PARAM_AMOUNTS, PARAM_LUT, ParametricCurve};

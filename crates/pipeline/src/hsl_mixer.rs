@@ -53,7 +53,7 @@ pub fn weights(h: f32) -> [f32; 8] {
 
 /// HSV hue in degrees (0..360) of an RGB colour that is not grey.
 #[inline]
-fn hue([r, g, b]: [f32; 3], hi: f32, chroma: f32) -> f32 {
+pub(crate) fn hue([r, g, b]: [f32; 3], hi: f32, chroma: f32) -> f32 {
     let h = if hi == r {
         (g - b) / chroma
     } else if hi == g {

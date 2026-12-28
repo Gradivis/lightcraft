@@ -1,12 +1,15 @@
 //! Colour tools in OkLCh on display-linear Rec.2020 values, backed by `craft_develop::colorops`; from process V1010 on
-//! the colour mixer is [`crate::hsl_mixer`]'s.
+//! the colour mixer is [`crate::hsl_mixer`]'s, from V1011 on Vibrance is [`crate::vibrance`]'s and Color Grading
+//! [`crate::grade_curves`]'.
 
 use std::ops::Deref;
 
 use lightcraft_color::Mat3;
 use lightcraft_develop::{Calibration, ChannelMixer, DevelopSettings, MixRow, Process};
 
+use crate::grade_curves::GradeCurves;
 use crate::hsl_mixer::HslMixer;
+use crate::vibrance::Vibrance;
 
 pub use craft_develop::colorops::{
     CALIB_HUE, CALIB_SAT, POINT_WORDS, PointK, SHADOW_TINT, WheelK, band_hues, band_weights, calibrate, oklch_hue_of_srgb_hue,
@@ -87,7 +90,9 @@ fn read(
     if input == ColorInput::Point {
         ops.vibrance = 0.;
         ops.saturation = 0.;
+        fp.ops.3 = None;
     }
+    fp.ops.2 = None;
     let pixels = if input == ColorInput::Point {
         // what the sample will compare, so the pick is off by no more noise than what it is compared with
         crate::point_guide::compared(&p, &fp)
@@ -122,9 +127,10 @@ fn read(
 }
 
 /// The colour tools' parameters, resolved once per render (fields are read by the GPU kernel). The second field is the
-/// colour mixer from process V1010 on; the first one's own mixer is then off.
+/// colour mixer from process V1010 on, the third and the fourth are Color Grading and Vibrance from V1011 on; what they
+/// replace is then off in the first.
 #[derive(Clone, Debug)]
-pub struct ColorOps(pub craft_develop::colorops::ColorOps, pub Option<HslMixer>);
+pub struct ColorOps(pub craft_develop::colorops::ColorOps, pub Option<HslMixer>, pub Option<GradeCurves>, pub Option<Vibrance>);
 
 impl Deref for ColorOps {
     type Target = craft_develop::colorops::ColorOps;
@@ -153,6 +159,9 @@ impl ColorOps {
         for point in &self.points {
             [l, c, h] = point.apply([l, c, h]);
         }
+        if let Some(v) = &self.3 {
+            [l, c, h] = v.apply_lch([l, c, h]);
+        }
         if self.vibrance != 0. {
             let low = 1. - (c / 0.22).clamp(0., 1.);
             let angle = (h - self.skin + PI).rem_euclid(TAU) - PI;
@@ -169,11 +178,16 @@ impl ColorOps {
         }
         let hsl = (ops.mixer && s.process.process() >= Process::V1010).then(|| HslMixer::new(&s.mixer));
         ops.mixer = ops.mixer && hsl.is_none();
-        ColorOps(ops, hsl)
+        let (mut vibrance, mut curves) = (None, None);
+        if s.process.process() >= Process::V1011 {
+            vibrance = Vibrance::new(std::mem::take(&mut ops.vibrance));
+            curves = ops.grading.take().and_then(|_| GradeCurves::new(&s.grading));
+        }
+        ColorOps(ops, hsl, curves, vibrance)
     }
 
     pub fn is_identity(&self) -> bool {
-        self.1.is_none() && self.0.is_identity()
+        self.1.is_none() && self.2.is_none() && self.3.is_none() && self.0.is_identity()
     }
 
     /// The mixer of process V1010, which runs before every other colour tool.
@@ -185,7 +199,25 @@ impl ColorOps {
     /// `local_sat` (−1..1) and `local_hue` (radians) come from masks.
     #[inline]
     pub fn apply(&self, rgb: [f32; 3], local_sat: f32, local_hue: f32) -> [f32; 3] {
-        self.0.apply(self.premix(rgb), local_sat, local_hue)
+        use lightcraft_color::perceptual::{lab_to_lch, lch_to_lab, oklab_from_2020, oklab_to_2020};
+        let mut rgb = self.premix(rgb);
+        if let Some(v) = &self.3 {
+            if !self.points.is_empty() {
+                // Vibrance comes after the samples (a render has them in a `PointGuide`, which resolves this once)
+                let lch = self.points.iter().fold(lab_to_lch(oklab_from_2020(rgb)), |lch, p| p.apply(lch));
+                return self.after_points().apply(oklab_to_2020(lch_to_lab(lch)), local_sat, local_hue);
+            }
+            rgb = v.apply(rgb);
+        }
+        let rgb = self.0.apply(rgb, local_sat, local_hue);
+        self.2.as_ref().map_or(rgb, |g| g.apply(rgb))
+    }
+
+    /// What comes after the mixer and Point Color.
+    pub(crate) fn after_points(&self) -> ColorOps {
+        let mut after = self.clone();
+        (after.0.points, after.0.mixer, after.1) = (Vec::new(), false, None);
+        after
     }
 }
 

@@ -1542,6 +1542,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
                 p.develop.orientation,
             ) {
                 Ok((partial, unknown)) => {
+                    let partial = lightcraft_develop::presets::state_blending(&partial, p.develop.process.process());
                     p.develop = Arc::new(lightcraft_develop::apply_partial(&p.develop, &partial, 1.0));
                     p.edited = Some(now.clone());
                     if !unknown.is_empty() {
