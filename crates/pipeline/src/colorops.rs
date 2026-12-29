@@ -243,9 +243,20 @@ fn global_wheel(k: WheelK, process: Process) -> WheelK {
     if process >= Process::V13 { WheelK { a: k.a * GLOBAL_WHEEL_V13, b: k.b * GLOBAL_WHEEL_V13, ..k } } else { k }
 }
 
-/// The calibration panel's primaries as a white-preserving 3×3 matrix on linear Rec.2020.
+/// Whether `s` renders in black and white (the treatment or a monochrome profile).
+pub fn is_bw(s: &DevelopSettings) -> bool {
+    craft_develop::colorops::is_bw(&crate::bridge::to_craft_settings(s))
+}
+
+/// The calibration panel's primaries as a white-preserving 3×3 matrix on linear Rec.2020, up to process V1011.
 pub fn calibration_matrix(c: &Calibration) -> Option<[[f32; 3]; 3]> {
     craft_develop::colorops::calibration_matrix(&crate::bridge::to_craft_calibration(c))
+}
+
+/// [`calibration_matrix`] on the process of `s`: Camera Raw's ([`crate::calibration`]) from V1012 on. A black and white photo keeps
+/// the earlier one, or Update to Current Process would move the greys its mix was made for. The section's eye is the caller's.
+pub fn calibration_matrix_for(s: &DevelopSettings) -> Option<[[f32; 3]; 3]> {
+    if s.process.process() >= Process::V1012 && !is_bw(s) { crate::calibration::matrix(&s.calibration) } else { calibration_matrix(&s.calibration) }
 }
 
 /// The channel mixer as a 3×3 matrix on linear Rec.2020 (row-major: output channel × input channel, the percentages
@@ -261,7 +272,7 @@ pub fn channel_mixer_matrix(m: &ChannelMixer) -> Option<[[f32; 3]; 3]> {
 /// The matrix the scene-linear colour step applies: the channel mixer first, then the calibration primaries, each
 /// only when its section is on. `None` when both are neutral or off, so an untouched photo renders as before.
 pub fn scene_colour_matrix(s: &DevelopSettings) -> Option<[[f32; 3]; 3]> {
-    let calib = if s.section_enabled("calibration") { calibration_matrix(&s.calibration) } else { None };
+    let calib = if s.section_enabled("calibration") { calibration_matrix_for(s) } else { None };
     let mixer = if s.section_enabled("channelMixer") { channel_mixer_matrix(&s.channel_mixer) } else { None };
     match (calib, mixer) {
         (Some(c), Some(m)) => Some(std::array::from_fn(|r| std::array::from_fn(|col| (0..3).map(|k| c[r][k] * m[k][col]).sum()))),
@@ -464,7 +475,7 @@ mod tests {
         s.channel_mixer.green = MixRow { green: 100.0, ..MixRow::default() };
         s.calibration = Calibration { red_hue: 60.0, ..Default::default() };
         let both = scene_colour_matrix(&s).unwrap();
-        let (c, x) = (calibration_matrix(&s.calibration).unwrap(), channel_mixer_matrix(&s.channel_mixer).unwrap());
+        let (c, x) = (calibration_matrix_for(&s).unwrap(), channel_mixer_matrix(&s.channel_mixer).unwrap());
         let input = [0.3, 0.2, 0.1];
         let seq = calibrate(calibrate(input, Some(&x), 0.0), Some(&c), 0.0);
         let one = calibrate(input, Some(&both), 0.0);

@@ -1,6 +1,6 @@
 //! Auto tone and auto white balance, backed by `craft_develop::auto`.
 
-use lightcraft_develop::DevelopSettings;
+use lightcraft_develop::{DevelopSettings, Treatment};
 use lightcraft_raster::Rgb32f;
 
 use crate::SourceInfo;
@@ -99,9 +99,10 @@ pub fn auto_tone(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> AutoTo
     measure(src, info, s, Measurement::Tone, craft_develop::auto::auto_tone)
 }
 
-/// Auto B&W mix for `src`.
+/// Auto B&W mix for `src`, as it renders in black and white (Calibration's matrix depends on it).
 pub fn auto_bw_mix(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> [f64; 8] {
-    measure(src, info, s, Measurement::Bw, craft_develop::auto::auto_bw_mix)
+    let bw = DevelopSettings { treatment: Treatment::Bw, ..s.clone() };
+    measure(src, info, &bw, Measurement::Bw, craft_develop::auto::auto_bw_mix)
 }
 
 /// Auto white balance `(temp, tint)` for `src`.
@@ -182,13 +183,13 @@ mod tests {
     fn auto_applies_primaries_after_white_balance_once() {
         let info = raw();
         let src = Rgb32f::from_fn(32, 16, |x, _| if x < 16 { [0.7, 0.1, 0.02] } else { [0.02, 0.05, 0.3] });
-        let mut s = DevelopSettings::default();
+        let mut s = DevelopSettings { treatment: Treatment::Bw, ..Default::default() };
         s.wb.mode = WbMode::Custom;
         s.wb.temp = 7300.0;
         s.calibration.red_hue = 80.0;
         let mut reference = src.clone();
         crate::local::white_balance(&mut reference, &info, &s);
-        let m = crate::colorops::calibration_matrix(&s.calibration).unwrap();
+        let m = crate::colorops::calibration_matrix_for(&s).unwrap();
         for p in &mut reference.data {
             *p = crate::colorops::calibrate(*p, Some(&m), 0.0);
         }
@@ -231,7 +232,7 @@ mod tests {
     fn bw_applies_enabled_exposure_once_before_the_composed_matrix() {
         let info = raw();
         let src = Rgb32f::from_fn(32, 16, |x, _| if x < 16 { [0.15, 0.05, 0.02] } else { [0.02, 0.04, 0.14] });
-        let mut s = DevelopSettings::default();
+        let mut s = DevelopSettings { treatment: Treatment::Bw, ..Default::default() };
         s.wb.mode = WbMode::Custom;
         s.wb.temp = 7100.0;
         s.light.exposure = 1.5;

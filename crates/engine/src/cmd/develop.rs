@@ -966,7 +966,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 // comes after the colour matrix and touches only dark tones; it is not modelled, so
                 // a dark spot with a shadow tint set may keep a little of it.
                 let calib = if d.section_enabled("calibration") {
-                    lightcraft_pipeline::colorops::calibration_matrix(&d.calibration).map(|m| m.map(|r| r.map(f64::from)))
+                    lightcraft_pipeline::colorops::calibration_matrix_for(&d).map(|m| m.map(|r| r.map(f64::from)))
                 } else {
                     None
                 };
