@@ -62,6 +62,7 @@ pub mod point_guide;
 pub mod profiles;
 pub mod proraw;
 pub mod redeye;
+pub mod scene_vignette;
 pub mod spots;
 pub mod straighten;
 pub mod tone;

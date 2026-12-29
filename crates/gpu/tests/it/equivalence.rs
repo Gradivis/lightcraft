@@ -1154,6 +1154,43 @@ fn grade1_and_vib1_match_on_both() {
     }
 }
 
+/// VIG1 (LightTable fork process V1012, temporary): a darkening vignette is the same on the GPU at every shape, in a crop's and a
+/// window's frame, over clipped highlights, on Apple ProRAW and in HDR.
+#[test]
+fn vig1_scene_vignette_matches_on_both() {
+    if !gpu() {
+        return;
+    }
+    let src = scene(1, 960, 640);
+    // over the clip level at both ends, darker in the middle
+    let sky = Arc::new(Rgb32f::from_fn(480, 320, |x, _| [0.2 * 2f32.powf((x as f32 / 240.0 - 1.0).abs() * 4.0); 3]));
+    let raw = SourceInfo { raw: true, ..Default::default() };
+    let clipped = SourceInfo { raw: true, clip_level: Some(1.0), ..Default::default() };
+    let proraw = SourceInfo { proraw: Some(proraw_tone()), ..raw.clone() };
+    let style = VignetteStyle::HighlightPriority;
+    let v = lightcraft_develop::Vignette { style, ..Default::default() };
+    for (name, vignette) in [
+        ("soft", lightcraft_develop::Vignette { amount: -20.0, midpoint: 60.0, feather: 90.0, ..v }),
+        ("full", lightcraft_develop::Vignette { amount: -100.0, midpoint: 0.0, feather: 100.0, ..v }),
+        ("hard", lightcraft_develop::Vignette { amount: -60.0, midpoint: 40.0, feather: 0.0, ..v }),
+        ("round", lightcraft_develop::Vignette { amount: -50.0, roundness: 100.0, highlights: 100.0, ..v }),
+        ("square", lightcraft_develop::Vignette { amount: -50.0, roundness: -100.0, ..v }),
+        ("colour priority", lightcraft_develop::Vignette { amount: -50.0, highlights: 100.0, style: VignetteStyle::ColorPriority, ..v }),
+    ] {
+        let mut s = DevelopSettings { process: Process::V1012.version(), vignette, ..Default::default() };
+        s.light.highlights = -40.0;
+        check(&format!("vig1 {name}"), &src, &raw, &s, &RenderRequest::fit(480, 320));
+        check(&format!("vig1 {name}, clipped"), &sky, &clipped, &s, &RenderRequest::fit(480, 320));
+        check(&format!("vig1 {name}, ProRAW"), &src, &proraw, &s, &RenderRequest::fit(480, 320));
+        let mut hdr = s.clone();
+        hdr.hdr.enabled = true;
+        (hdr.light.exposure, hdr.light.highlights) = (2.0, 0.0);
+        check_hdr(&format!("vig1 {name}, hdr"), &sky, &raw, &hdr, &RenderRequest::fit(480, 320), true);
+        s.crop.geometry.rect = Rect::new(0.3, 0.1, 0.7, 0.9);
+        check(&format!("vig1 {name}, a tall crop"), &src, &raw, &s, &RenderRequest::fit(480, 480));
+    }
+}
+
 /// Black pixels have no hue. The GPU's `atan2(0, 0)` is undefined (NaN on some GPUs), which made
 /// every exactly black pixel NaN once a colour tool ran, and a lightening vignette then showed it:
 /// the CPU lifted the black corners, the GPU left them black.

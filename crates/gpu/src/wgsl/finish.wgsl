@@ -629,6 +629,19 @@ fn color_ops(i: u32, guided: bool, rgb: vec3<f32>, local_sat: f32, local_hue: f3
     return wheel_curves(oklab_inv(lab));
 }
 
+// VIG1 (LightTable fork process V1012, temporary): `scene_vignette::SceneVignette::gain` of output pixel (x, y), for a scene
+// luminance `lum`.
+fn scene_vignette(x: u32, y: u32, lum: f32) -> f32 {
+    let u = ((pf(F_VIG_VIEW) + f32(x) + 0.5) / pf(F_VIG_VIEW + 2u) * 2.0 - 1.0) * pf(F_SVIG_K);
+    let v = ((pf(F_VIG_VIEW + 1u) + f32(y) + 0.5) / pf(F_VIG_VIEW + 3u) * 2.0 - 1.0) * pf(F_SVIG_K + 1u);
+    let power = pf(F_SVIG_K + 2u);
+    let dist = pow(pow(abs(u), power) + pow(abs(v), power), 1.0 / power);
+    let reached = 1.0 / (1.0 + exp(min((pf(F_SVIG_K + 3u) - dist) / pf(F_SVIG_K + 4u), pf(F_SVIG_K + 11u))));
+    let g = pow(1.0 - min(pf(F_SVIG_K + 5u) * reached, pf(F_SVIG_K + 8u)), pf(F_SVIG_K + 7u));
+    let spared = sstep(pf(F_SVIG_K + 9u), pf(F_SVIG_K + 10u), log2(max(lum, 1e-9) / 0.18));
+    return g + (1.0 - g) * pf(F_SVIG_K + 6u) * spared;
+}
+
 // `colorops::calibrate`: primaries matrix, then the shadows tint (luminance kept).
 fn calibrate(c0: vec3<f32>) -> vec3<f32> {
     var c = c0;
@@ -1146,11 +1159,20 @@ fn finish(gid: vec3<u32>, guided: bool) {
         c = calibrate(c);
     }
 
+    // --- VIG1 (LightTable fork process V1012, temporary): a darkening vignette, on scene light
+    var dim = 1.0;
+    var around = base;
+    if (pu(F_SVIG) != 0u) {
+        dim = scene_vignette(x, y, lum2020(c));
+        c = c * dim;
+        around += log2(dim);
+    }
+
     // --- tone map: on luminance with highlight desaturation, or Apple ProRAW's in Lightroom's
     // chain (per channel, with its Highlights / Shadows)
     var d = vec3<f32>(0.0);
     if (pu(F_TONE_RGB) != 0u) {
-        d = proraw_tone(c, base);
+        d = proraw_tone(c, around);
     } else {
         let yl = lum2020(c);
         let o = tone_apply(yl);
@@ -1181,7 +1203,12 @@ fn finish(gid: vec3<u32>, guided: bool) {
         // SUN1 (LightTable fork process V1008, temporary): `finish::clip_lift`, a clipped highlight stays white
         if (pu(F_SUN) != 0u) {
             let q = vec3<f32>(img[3u * i] / pf(F_SUN_CLIP), img[3u * i + 1u] / pf(F_SUN_CLIP + 1u), img[3u * i + 2u] / pf(F_SUN_CLIP + 2u));
-            d = d + max(vec3<f32>(1.0) - d, vec3<f32>(0.0)) * sstep(pf(F_SUN_LO), pf(F_SUN_HI), min(q.x, min(q.y, q.z)));
+            // `finish::white_under`
+            var white = 1.0;
+            if (dim != 1.0) {
+                white = min(tone_apply(dim) / tone_apply(1.0), 1.0);
+            }
+            d = d + max(vec3<f32>(white) - d, vec3<f32>(0.0)) * sstep(pf(F_SUN_LO), pf(F_SUN_HI), min(q.x, min(q.y, q.z)));
         }
     }
 

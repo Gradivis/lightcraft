@@ -96,6 +96,10 @@ const FIELDS: &[(&str, usize)] = &[
     ("VIG_STYLE", 1),
     // the window's offset in the whole output and the whole output's size (pixels)
     ("VIG_VIEW", 4),
+    // VIG1 (LightTable fork process V1012, temporary): `FinishParams::scene_vig`, on, its fields in order, then `scene_vignette`'s
+    // POWER, DEEPEST, PROTECTED_EV and EXPONENT_MAX. Before Point Color's guide.
+    ("SVIG", 1),
+    ("SVIG_K", 12),
     ("GRAIN", 1),
     // 0 = value noise (processes V1 to V6: GRAIN_AMT, GRAIN_SC, GRAIN_ROUGH), 1 = crystal layers (V7)
     ("GRAIN_MODEL", 1),
@@ -568,6 +572,12 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
                 VignetteStyle::ColorPriority => 0,
             },
         );
+    }
+    if let Some(v) = &fp.scene_vig {
+        use lightcraft_pipeline::scene_vignette::{DEEPEST, EXPONENT_MAX, POWER, PROTECTED_EV};
+        p.b("SVIG", true);
+        let shape = [v.scale[0], v.scale[1], v.roundness, v.centre, v.width, v.depth, v.highlights];
+        p.fs("SVIG_K", &[&shape[..], &[POWER, DEEPEST, PROTECTED_EV.0, PROTECTED_EV.1, EXPONENT_MAX]].concat());
     }
     if let Some(m) = &fp.calib {
         p.b("CALIB", true);

@@ -267,6 +267,22 @@ fn v18_key_leaves_out_the_tools_after_the_curve_stage() {
     }
 }
 
+/// From V1012 on a darkening vignette comes before the curves, so it changes their input and its key; a lightening one still
+/// comes after them.
+#[test]
+fn v1012_a_darkening_vignette_is_part_of_the_curves_input() {
+    use lightcraft_develop::Process;
+    let at = |p: Process, amount: f64| {
+        let mut s = DevelopSettings { process: p.version(), ..DevelopSettings::default() };
+        s.vignette.amount = amount;
+        (CurveInput::Master.settings_key(&s), sample(&s, CurveInput::Master).histogram)
+    };
+    for (p, amount, part) in [(Process::V1011, -80.0, false), (Process::V1012, -80.0, true), (Process::V1012, 80.0, false)] {
+        let (plain, edited) = (at(p, 0.0), at(p, amount));
+        assert_eq!([plain.0 != edited.0, plain.1 != edited.1], [part; 2], "{p:?} {amount}");
+    }
+}
+
 /// On Apple ProRAW the chain applies Whites, so the curve stage the sample is built with leaves it out, as the render's
 /// does: Whites alone gives no stage, a curve a stage of its own (review on #4076).
 #[test]

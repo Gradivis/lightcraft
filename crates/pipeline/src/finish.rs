@@ -11,6 +11,7 @@ use crate::colorops::ColorOps;
 use crate::geometry::Frame;
 use crate::local::log_lum;
 use crate::output::{DeepImage, DeepSamples, OutputDepth, OutputSpace, OutputTrc};
+use crate::scene_vignette::SceneVignette;
 use crate::tone::ToneMap;
 use crate::{Prepared, SourceInfo, for_rows};
 
@@ -109,7 +110,7 @@ fn term(a: f32, p: f32) -> f32 {
 
 fn vignette(s: &DevelopSettings) -> Option<Vig> {
     let v = &s.vignette;
-    (v.amount != 0.0).then(|| {
+    (v.amount != 0.0 && !crate::scene_vignette::applies(s)).then(|| {
         let r = (v.roundness / 100.0) as f32;
         Vig {
             amount: (v.amount / 100.0) as f32,
@@ -316,6 +317,8 @@ pub struct FinishParams {
     /// Refine Saturation as 0..1 (1 = the curves' own saturation).
     pub refine_sat: f32,
     pub vig: Option<Vig>,
+    /// VIG1 (LightTable fork process V1012, temporary): a darkening vignette, on scene light before the tone map; `vig` is then `None`.
+    pub scene_vig: Option<SceneVignette>,
     /// Linear Rec.2020 → linear output RGB, the output's luminance weights (gamut mapping) and its
     /// encoding curve (see [`crate::output`]).
     pub to_out: [[f32; 3]; 3],
@@ -427,6 +430,7 @@ impl FinishParams {
         // MODES (LightTable fork, temporary): `profile.highlights` Smooth leaves a raw to upstream's highlight and gamut
         // fit; the GPU takes the three flags from here, so CPU and WGSL stay in step
         let smooth = info.raw && proraw.is_none() && s.profile.smooth_highlights(s.process.process());
+        let view = frame.view.map_or([0.0, 0.0, w as f32, h as f32], |v| [v.x as f32, v.y as f32, v.full_w as f32, v.full_h as f32]);
         FinishParams {
             peak,
             // the channel mixer and the calibration primaries, composed (each only when its section is on)
@@ -441,6 +445,7 @@ impl FinishParams {
             curve_stage: curve_stage_for(s, proraw.is_some()),
             refine_sat: (s.curve.refine_saturation / 100.0).clamp(0.0, 1.0) as f32,
             vig: if effects { vignette(s) } else { None },
+            scene_vig: if effects { SceneVignette::new(s, view[2] / view[3]) } else { None },
             to_out: space.from_working(),
             out_luma: space.luma(),
             out_trc: space.trc(),
@@ -481,7 +486,7 @@ impl FinishParams {
             w,
             h,
             px_per_long,
-            view: frame.view.map_or([0.0, 0.0, w as f32, h as f32], |v| [v.x as f32, v.y as f32, v.full_w as f32, v.full_h as f32]),
+            view,
         }
     }
 
@@ -756,8 +761,11 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
     let vig_fall = vig.as_ref().map(|v| VigFalloff::new(v, aspect));
     let vig_cols: Vec<f32> =
         vig_fall.as_ref().map_or_else(Vec::new, |f| (0..w).map(|x| f.axis((vx + x as f32 + 0.5) / vw * 2.0 - 1.0, true)).collect());
+    let scene_vig_cols: Vec<f32> =
+        fp.scene_vig.as_ref().map_or_else(Vec::new, |v| (0..w).map(|x| v.axis((vx + x as f32 + 0.5) / vw * 2.0 - 1.0, true)).collect());
     for_rows(&mut out, w, |y, row| {
         let vig_row = vig_fall.as_ref().map_or(0.0, |f| f.axis((vy + y as f32 + 0.5) / vh * 2.0 - 1.0, false));
+        let scene_vig_row = fp.scene_vig.as_ref().map_or(0.0, |v| v.axis((vy + y as f32 + 0.5) / vh * 2.0 - 1.0, false));
         // the crystal grain of the whole row at once when its pixels are axis-aligned
         let crystal_row = crystal_row(fp, y, row.len());
         for (x, px) in row.iter_mut().enumerate() {
@@ -784,15 +792,19 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 c = crate::colorops::calibrate(c, fp.calib.as_ref(), fp.shadow_tint);
             }
 
+            // --- VIG1 (LightTable fork process V1012, temporary): a darkening vignette, on scene light
+            let dim = fp.scene_vig.as_ref().map_or(1.0, |v| v.gain(scene_vig_cols[x] + scene_vig_row, luminance_2020(c)));
+            c = c.map(|v| v * dim);
+
             // --- tone map: on luminance with highlight desaturation, or Apple ProRAW's in
             // Lightroom's chain (per channel, with its Highlights / Shadows)
             let mut d = match &fp.proraw {
-                Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base),
+                Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base + dim.log2()),
                 None => luminance_tone(&fp.tone, c, peak, fp.gam1, fp.hl1, fp.sep1),
             };
             // SUN1 (LightTable fork process V1008, temporary): a clipped highlight stays white
             if let Some(clip) = fp.sun {
-                d = clip_white(d, clip_lift(raw, clip));
+                d = clip_white(d, clip_lift(raw, clip), white_under(&fp.tone, dim));
             }
 
             // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
@@ -1047,11 +1059,17 @@ fn clip_lift(scene: [f32; 3], clip: [f32; 3]) -> f32 {
     smooth(SUN_RAMP_EV.0.exp2(), SUN_RAMP_EV.1.exp2(), weakest)
 }
 
-/// SUN1: `d` (after the tone map) taken `lift` of the way to SDR white, 0 to 1. Never darkens a channel, and leaves HDR
-/// values above white alone.
+/// SUN1: `d` (after the tone map) taken `lift` of the way to `white`, SDR white but under a vignette ([`white_under`]), 0 to
+/// 1. Never darkens a channel, and leaves HDR values above white alone.
 #[inline]
-fn clip_white(d: [f32; 3], lift: f32) -> [f32; 3] {
-    d.map(|v| v + (1.0 - v).max(0.0) * lift)
+fn clip_white(d: [f32; 3], lift: f32, white: f32) -> [f32; 3] {
+    d.map(|v| v + (white - v).max(0.0) * lift)
+}
+
+/// VIG1: what SDR white comes to where a vignette dims scene light by `dim`: a clipped sky darkens towards the corner too.
+#[inline]
+fn white_under(tone: &ToneMap, dim: f32) -> f32 {
+    if dim == 1.0 { 1.0 } else { (tone.apply(dim) / tone.apply(1.0)).min(1.0) }
 }
 
 /// SUN1: `level` ([`SourceInfo::clip_level`]) as the pixels carry it here, after the photo's white balance.

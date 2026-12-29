@@ -111,7 +111,7 @@ const MADE_BY_A_MASK: [Edit; 20] = [
 ];
 
 /// The sliders before Point Color: what it compares is another picture.
-const MADE: [Edit; 24] = [
+const MADE: [Edit; 25] = [
     ("exposure", |s| s.light.exposure = 0.8),
     ("contrast", |s| s.light.contrast = 60.0),
     ("highlights", |s| s.light.highlights = -80.0),
@@ -132,6 +132,7 @@ const MADE: [Edit; 24] = [
     ("the mixer's luminance", |s| s.mixer.orange.lum = 60.0),
     ("calibration", |s| s.calibration.red_hue = 80.0),
     ("calibration's shadows", |s| s.calibration.shadows_tint = 80.0),
+    ("a darkening vignette", |s| s.vignette.amount = -80.0),
     ("the channel mixer", |s| (s.channel_mixer.red.red, s.channel_mixer.red.green) = (60.0, 40.0)),
     ("a spot healed", |s| {
         s.spots = vec![Spot { points: vec![Point::new(0.4, 0.3)], size: 0.05, source_offset: Some(Point::new(0.2, 0.2)), ..Default::default() }]
@@ -164,7 +165,7 @@ const KEPT: [Edit; 21] = [
         s.grading.shadows = Wheel { hue: 220.0, sat: 60.0, lum: -10.0 };
         (s.grading.balance, s.grading.blending) = (60.0, 20.0);
     }),
-    ("vignette", |s| s.vignette.amount = -80.0),
+    ("a lightening vignette", |s| s.vignette.amount = 80.0),
     ("vignette's shape", |s| (s.vignette.amount, s.vignette.midpoint, s.vignette.roundness) = (60.0, 20.0, 40.0)),
     ("grain", |s| s.grain.amount = 60.0),
     ("grain's size", |s| (s.grain.amount, s.grain.size, s.grain.roughness) = (60.0, 60.0, 90.0)),

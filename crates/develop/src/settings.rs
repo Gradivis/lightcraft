@@ -177,7 +177,8 @@ pub enum Process {
     /// wheel and states no Blending means 100 (`presets::state_blending`). LightTable's fork (GRADE1 and VIB1, temporary).
     V1011,
     /// V1011, with the Calibration primaries as Camera Raw applies them, one matrix on linear ProPhoto RGB
-    /// (`lightcraft_pipeline::calibration`). Black and white photos keep V1011's. LightTable's fork (CAL1, temporary).
+    /// (`lightcraft_pipeline::calibration`; black and white photos keep V1011's), and a darkening vignette as a gain on scene light
+    /// (`lightcraft_pipeline::scene_vignette`). LightTable's fork (CAL1 and VIG1, temporary).
     V1012,
 }
 

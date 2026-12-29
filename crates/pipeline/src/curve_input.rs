@@ -55,7 +55,10 @@ impl CurveInput {
             s.color = Default::default();
             s.mixer = Default::default();
             s.grading = Default::default();
-            s.vignette = Default::default();
+            // (but a darkening one from V1012 on, which comes before the curves)
+            if !crate::scene_vignette::applies(&s) {
+                s.vignette = Default::default();
+            }
         }
         s.hash64()
     }
