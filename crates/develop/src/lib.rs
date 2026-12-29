@@ -79,6 +79,9 @@ impl DevelopSettings {
         if let Some(detail) = v.get_mut("detail").and_then(Value::as_object_mut) {
             detail.insert("nr_outliers".into(), Value::Bool(self.detail.nr_outliers));
         }
+        if let Some(bw_mix) = v.get_mut("bw_mix").and_then(Value::as_object_mut) {
+            bw_mix.insert("camera_raw".into(), Value::Bool(self.bw_mix.camera_raw));
+        }
         if let Some(enhance) = v.get_mut("enhance").and_then(Value::as_object_mut) {
             enhance.entry("denoise_on").or_insert(Value::Null);
             enhance.entry("denoise_model").or_insert(Value::Null);

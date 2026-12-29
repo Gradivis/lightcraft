@@ -178,7 +178,8 @@ pub enum Process {
     V1011,
     /// V1011, with the Calibration primaries as Camera Raw applies them, one matrix on linear ProPhoto RGB
     /// (`lightcraft_pipeline::calibration`; black and white photos keep V1011's), and a darkening vignette as a gain on scene light
-    /// (`lightcraft_pipeline::scene_vignette`). LightTable's fork (CAL1 and VIG1, temporary).
+    /// (`lightcraft_pipeline::scene_vignette`). A B&W mix that asks for it ([`BwMix::camera_raw`]) is Camera Raw's. LightTable's fork
+    /// (CAL1, VIG1 and BW1, temporary).
     V1012,
 }
 
@@ -842,6 +843,10 @@ pub struct BwMix {
     pub blue: f64,
     pub purple: f64,
     pub magenta: f64,
+    /// BW1 (LightTable fork, temporary): convert and mix as Camera Raw does (`lightcraft_pipeline::bw_mix`), from process V1012 on.
+    /// Off, a mix renders as it always did; omitted when off, so settings without it keep their JSON (and hash).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub camera_raw: bool,
 }
 
 impl BwMix {

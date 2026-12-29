@@ -1,4 +1,4 @@
-# Calibration and vignettes (process V1012)
+# Calibration, vignettes and the B&W mix (process V1012)
 
 LightTable's fork (temporary). Measured on synthetic linear DNGs through Camera Raw 18 (process 11) whose own tone curve is
 known, so every render can be taken back to scene light. Older processes keep their maths to the bit.
@@ -27,7 +27,7 @@ known, so every render can be taken back to scene light. Older processes keep th
 
 ### Black and white
 
-A black and white photo (the treatment or a monochrome profile) keeps V1011's Calibration. A mix is made on the greys that
+A black and white photo (the treatment or a monochrome profile) keeps V1011's Calibration, unless its mix is Camera Raw's too (below). A mix is made on the greys that
 Calibration leaves, so another matrix would change finished black and white looks.
 
 ## Darkening vignettes (VIG1)
@@ -53,7 +53,36 @@ Calibration leaves, so another matrix would change finished black and white look
 - **With the rest.** It comes after Calibration and before the curves and the colour tools, so it is part of what the curve editor's
   histogram and Point Color see. A sky past the sensor's clip level, which V1008 keeps white, darkens as SDR white does.
 
+## The B&W mix (BW1)
+
+`crates/pipeline/src/bw_mix.rs`; WGSL `scene_bw`. **Off unless a photo or a preset states `"bw_mix": {"camera_raw": true}`.**
+
+- **The choice.** A mix is judged by eye on the greys it was made on, and Camera Raw's reads the same numbers up to four times as
+  strongly. So the process alone does not change one: without the choice V1012 renders black and white as V1011 to the bit, with
+  its Calibration. A preset with a mix that does not state the choice switches it off on a photo that has it on. The choice is not
+  written while it is off, and importing Camera Raw's settings does not set it.
+- **What it is.** On scene light, before the tone curve, with `P` in linear ProPhoto RGB:
+  `grey = 0.286 R + 0.650 G + 0.064 B`. The bands are the colour mixer's ([colour-mixer.md](colour-mixer.md)): the hue of `P`, a
+  smoothstep from centre to centre. With `d` the highest channel less the lowest and `a` the amount, a raised band adds `k a d`
+  and a lowered one multiplies the grey by `e^(-k a d / grey)`.
+
+  | `k` | Red | Orange | Yellow | Green | Aqua | Blue | Purple | Magenta |
+  |---|---|---|---|---|---|---|---|---|
+  | up | 1.72 | 1.88 | 2.12 | 2.10 | 1.83 | 1.54 | 1.58 | 1.47 |
+  | down | 1.96 | 2.55 | 3.17 | 2.59 | 2.64 | 1.85 | 1.71 | 1.95 |
+
+- **Fit.** Least squares in L* over the chart with every band at 0 and each band alone at +50 and -50, all at once.
+- **Left over.** On up to 402 chart colours: 0.8 L* rms with every band at 0, 0.3 to 1.3 for a band at +50 (of a change of 4 to 7),
+  1.3 to 2.1 for one at -50 (of 5 to 12). Blue at -50 is the worst at 3.4 of 8: dark saturated blues come out too dark.
+- **Not measured.** Other amounts than 50 (taken as proportional), two bands together, a mix with Calibration. Masks' Hue and
+  Saturation do not reach this mix; they do reach the other one.
+- **Auto B&W Mix** still suggests amounts for the other mix, so they are strong on this one.
+
 ## Tests
+
+`bw_mix_tests.rs`: invented mixes against the formula above, worked out apart from the code, greys, no hard steps, and the choice: without it every
+render equals V1011's to the bit, by treatment and by profile, with and without Calibration. `presets.rs`:
+`a_bw_mix_that_does_not_ask_for_camera_raws_switches_it_off`. GPU: `bw1_mix_matches_on_both`.
 
 `scene_vignette_tests.rs`: made up vignettes against the formula above, worked out apart from the code, every control in one direction
 only, the two ends of Roundness, a clipped sky, older processes. GPU: `vig1_scene_vignette_matches_on_both`; windows:

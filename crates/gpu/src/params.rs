@@ -116,6 +116,11 @@ const FIELDS: &[(&str, usize)] = &[
     ("CALIB", 1),
     ("CALIB_M", 9),
     ("SHADOW_TINT", 1),
+    // BW1 (LightTable fork process V1012, temporary): `FinishParams::bw`, on, its mix, the band centres and `bw_mix::CHANNELS`
+    ("BWCR", 1),
+    ("BWCR_MIX", 8),
+    ("BWCR_AT", 8),
+    ("BWCR_Y", 3),
     ("OUT_M", 9),
     ("OUT_Y", 3),
     ("OUT_TRC", 1),
@@ -584,6 +589,12 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         p.fs("CALIB_M", m.as_flattened());
     }
     p.f("SHADOW_TINT", fp.shadow_tint);
+    if let Some(m) = &fp.bw {
+        p.b("BWCR", true);
+        p.fs("BWCR_MIX", &m.mix);
+        p.fs("BWCR_AT", &lightcraft_pipeline::hsl_mixer::CENTRES);
+        p.fs("BWCR_Y", &lightcraft_pipeline::bw_mix::CHANNELS);
+    }
     p.fs("OUT_M", fp.to_out.as_flattened());
     p.fs("OUT_Y", &fp.out_luma);
     p.b("GAM1", fp.gam1);

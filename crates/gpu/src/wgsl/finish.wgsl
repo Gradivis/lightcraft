@@ -629,6 +629,31 @@ fn color_ops(i: u32, guided: bool, rgb: vec3<f32>, local_sat: f32, local_hue: f3
     return wheel_curves(oklab_inv(lab));
 }
 
+// BW1 (LightTable fork process V1012, temporary): `bw_mix::BwMixer::apply`: scene-linear Rec.2020 in, its grey out.
+fn scene_bw(rgb: vec3<f32>) -> vec3<f32> {
+    let p = max(mul3(PRO_FROM_2020, rgb), vec3<f32>(0.0));
+    let grey = pf(F_BWCR_Y) * p.x + pf(F_BWCR_Y + 1u) * p.y + pf(F_BWCR_Y + 2u) * p.z;
+    let hi = max(p.x, max(p.y, p.z));
+    let apart = hi - min(p.x, min(p.y, p.z));
+    if (!(hi > 0.0 && apart > 1e-6 * hi)) {
+        return vec3<f32>(grey);
+    }
+    let h = pro_hue(p, hi, apart);
+    var i = 7u;
+    while (i > 0u && pf(F_BWCR_AT + i) > h) {
+        i -= 1u;
+    }
+    let j = (i + 1u) % 8u;
+    let a = pf(F_BWCR_AT + i);
+    let t = clamp((h - a) / rem_euclid(pf(F_BWCR_AT + j) - a, 360.0), 0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    let m = vec2<f32>(pf(F_BWCR_MIX + i), pf(F_BWCR_MIX + j));
+    let w = vec2<f32>(1.0 - s, s);
+    let up = dot(w, max(m, vec2<f32>(0.0)));
+    let down = dot(w, min(m, vec2<f32>(0.0)));
+    return vec3<f32>((grey + up * apart) * exp(down * apart / grey));
+}
+
 // VIG1 (LightTable fork process V1012, temporary): `scene_vignette::SceneVignette::gain` of output pixel (x, y), for a scene
 // luminance `lum`.
 fn scene_vignette(x: u32, y: u32, lum: f32) -> f32 {
@@ -1159,7 +1184,11 @@ fn finish(gid: vec3<u32>, guided: bool) {
         c = calibrate(c);
     }
 
-    // --- VIG1 (LightTable fork process V1012, temporary): a darkening vignette, on scene light
+    // --- BW1 and VIG1 (LightTable fork process V1012, temporary): Camera Raw's black and white, then a darkening vignette, on
+    // scene light
+    if (pu(F_BWCR) != 0u) {
+        c = scene_bw(c);
+    }
     var dim = 1.0;
     var around = base;
     if (pu(F_SVIG) != 0u) {

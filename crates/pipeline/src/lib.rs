@@ -28,6 +28,7 @@ pub mod auto;
 pub mod base1;
 pub mod blemish;
 mod bridge;
+pub mod bw_mix;
 pub mod calibration;
 pub mod colorops;
 pub mod crystal;

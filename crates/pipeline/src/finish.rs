@@ -307,6 +307,9 @@ pub struct FinishParams {
     /// Calibration: primaries matrix (row-major, linear Rec.2020) and shadows tint (−1..1).
     pub calib: Option<[[f32; 3]; 3]>,
     pub shadow_tint: f32,
+    /// BW1 (LightTable fork process V1012, temporary): Camera Raw's black and white, on scene light after Calibration; `ops.bw` is then
+    /// `None`.
+    pub bw: Option<crate::bw_mix::BwMixer>,
     /// Tone curves (parametric ∘ point, per channel) on encoded values, 1024 entries each.
     pub curves: Option<[Lut1; 3]>,
     /// Process V18's Whites and tone curves (they replace `curves`, which stays `None` from V18 on).
@@ -436,6 +439,7 @@ impl FinishParams {
             // the channel mixer and the calibration primaries, composed (each only when its section is on)
             calib: crate::colorops::scene_colour_matrix(s),
             shadow_tint: if calibration { (s.calibration.shadows_tint / 100.0) as f32 } else { 0.0 },
+            bw: crate::bw_mix::applies(s).then(|| crate::bw_mix::BwMixer::new(&s.bw_mix)),
             tone: base_tone(s, info, peak),
             light: crate::light_v3::LightOps::new(s, info),
             lut: crate::lut::get(&s.profile.id).map(|l| (l, (s.profile.amount / 100.0).clamp(0.0, 2.0) as f32)),
@@ -792,7 +796,9 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 c = crate::colorops::calibrate(c, fp.calib.as_ref(), fp.shadow_tint);
             }
 
-            // --- VIG1 (LightTable fork process V1012, temporary): a darkening vignette, on scene light
+            // --- BW1 and VIG1 (LightTable fork process V1012, temporary): Camera Raw's black and white, then a darkening
+            // vignette, on scene light
+            c = fp.bw.as_ref().map_or(c, |m| m.apply(c));
             let dim = fp.scene_vig.as_ref().map_or(1.0, |v| v.gain(scene_vig_cols[x] + scene_vig_row, luminance_2020(c)));
             c = c.map(|v| v * dim);
 

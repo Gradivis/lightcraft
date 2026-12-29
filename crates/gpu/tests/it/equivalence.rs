@@ -1154,6 +1154,43 @@ fn grade1_and_vib1_match_on_both() {
     }
 }
 
+/// BW1 (LightTable fork process V1012, temporary): Camera Raw's B&W mix is the same on the GPU on every hue, pale to saturated and dark
+/// to past white, with Calibration, toned, vignetted and in HDR, and so is the mix that does not ask for it.
+#[test]
+fn bw1_mix_matches_on_both() {
+    if !gpu() {
+        return;
+    }
+    let src = Arc::new(Rgb32f::from_fn(360, 240, |x, y| {
+        let (h, s) = (x as f32 / 60.0, [0.02, 0.3, 0.7, 0.98][y / 60]);
+        let v = 0.001 * 2f32.powf((y % 60) as f32 / 5.0);
+        [5.0f32, 3.0, 1.0].map(|n| {
+            let k = (n + h) % 6.0;
+            v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+        })
+    }));
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let req = RenderRequest::fit(360, 240);
+    let some = lightcraft_develop::BwMix { red: -20.0, orange: 10.0, yellow: 35.0, green: -15.0, blue: -40.0, purple: 25.0, ..Default::default() };
+    let ends =
+        lightcraft_develop::BwMix { red: 100.0, orange: -100.0, green: 100.0, aqua: -100.0, blue: -100.0, magenta: 100.0, ..Default::default() };
+    for (name, mix) in [("none", Default::default()), ("some", some), ("ends", ends)] {
+        for camera_raw in [false, true] {
+            let bw_mix = lightcraft_develop::BwMix { camera_raw, ..mix };
+            let mut s = DevelopSettings { process: Process::V1012.version(), treatment: Treatment::Bw, bw_mix, ..Default::default() };
+            let name = format!("bw1 {name}, Camera Raw's {camera_raw}");
+            check(&name, &src, &info, &s, &req);
+            let mut hdr = s.clone();
+            hdr.hdr.enabled = true;
+            check_hdr(&format!("{name}, hdr"), &src, &info, &hdr, &req, true);
+            (s.calibration.red_hue, s.calibration.blue_sat) = (40.0, -50.0);
+            s.grading.shadows = Wheel { hue: 40.0, sat: 20.0, lum: 0.0 };
+            s.vignette.amount = -30.0;
+            check(&format!("{name}, with other tools"), &src, &info, &s, &req);
+        }
+    }
+}
+
 /// VIG1 (LightTable fork process V1012, temporary): a darkening vignette is the same on the GPU at every shape, in a crop's and a
 /// window's frame, over clipped highlights, on Apple ProRAW and in HDR.
 #[test]

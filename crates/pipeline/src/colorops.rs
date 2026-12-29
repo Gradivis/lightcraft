@@ -93,6 +93,7 @@ fn read(
         fp.ops.3 = None;
     }
     fp.ops.2 = None;
+    fp.bw = None;
     let pixels = if input == ColorInput::Point {
         // what the sample will compare, so the pick is off by no more noise than what it is compared with
         crate::point_guide::compared(&p, &fp)
@@ -176,6 +177,10 @@ impl ColorOps {
         if let Some((wheels, _, _)) = ops.grading.as_mut() {
             wheels[3] = global_wheel(wheels[3], s.process.process());
         }
+        if crate::bw_mix::applies(s) {
+            // (converted on scene light: `finish::FinishParams::bw`)
+            ops.bw = None;
+        }
         let hsl = (ops.mixer && s.process.process() >= Process::V1010).then(|| HslMixer::new(&s.mixer));
         ops.mixer = ops.mixer && hsl.is_none();
         let (mut vibrance, mut curves) = (None, None);
@@ -231,6 +236,15 @@ pub fn mixer_weights(s: &DevelopSettings, lch: [f32; 3]) -> [f32; 8] {
     HslMixer::new(&s.mixer).band_weights(oklab_to_2020(lch_to_lab(lch))).unwrap_or_default()
 }
 
+/// The same for the B&W mix and a colour read where it weighs it ([`ColorInput::Bw`]).
+pub fn bw_weights(s: &DevelopSettings, lch: [f32; 3]) -> [f32; 8] {
+    use lightcraft_color::perceptual::{lch_to_lab, oklab_to_2020};
+    if !crate::bw_mix::applies(s) {
+        return band_weights(lch[2]);
+    }
+    HslMixer::new(&s.mixer).band_weights(oklab_to_2020(lch_to_lab(lch))).unwrap_or_default()
+}
+
 /// How much of V6's tint the global colour-grading wheel keeps under V13.
 pub const GLOBAL_WHEEL_V13: f32 = 0.45;
 
@@ -254,9 +268,11 @@ pub fn calibration_matrix(c: &Calibration) -> Option<[[f32; 3]; 3]> {
 }
 
 /// [`calibration_matrix`] on the process of `s`: Camera Raw's ([`crate::calibration`]) from V1012 on. A black and white photo keeps
-/// the earlier one, or Update to Current Process would move the greys its mix was made for. The section's eye is the caller's.
+/// the earlier one unless its mix is Camera Raw's too ([`crate::bw_mix`]), or Update to Current Process would move the greys its
+/// mix was made for. The section's eye is the caller's.
 pub fn calibration_matrix_for(s: &DevelopSettings) -> Option<[[f32; 3]; 3]> {
-    if s.process.process() >= Process::V1012 && !is_bw(s) { crate::calibration::matrix(&s.calibration) } else { calibration_matrix(&s.calibration) }
+    let camera_raw = s.process.process() >= Process::V1012 && (!is_bw(s) || crate::bw_mix::applies(s));
+    if camera_raw { crate::calibration::matrix(&s.calibration) } else { calibration_matrix(&s.calibration) }
 }
 
 /// The channel mixer as a 3×3 matrix on linear Rec.2020 (row-major: output channel × input channel, the percentages

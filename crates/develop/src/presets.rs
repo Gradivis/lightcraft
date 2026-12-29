@@ -208,6 +208,18 @@ pub fn state_blending(settings: &Value, p: crate::Process) -> Cow<'_, Value> {
     Cow::Owned(settings)
 }
 
+/// BW1 (LightTable fork, temporary): a preset with a B&W mix that does not state [`crate::BwMix::camera_raw`] was made without it, so
+/// it switches the choice off on a photo that has it on.
+fn state_bw_mix<'a>(settings: Cow<'a, Value>, current: &DevelopSettings) -> Cow<'a, Value> {
+    let mix = settings.get("bw_mix").and_then(Value::as_object);
+    if !current.bw_mix.camera_raw || !mix.is_some_and(|m| !m.contains_key("camera_raw")) {
+        return settings;
+    }
+    let mut settings = settings.into_owned();
+    settings["bw_mix"]["camera_raw"] = false.into();
+    Cow::Owned(settings)
+}
+
 /// Apply a partial settings object with an amount (1.0 = 100 %): each setting it names is blended
 /// from `s`'s value by the same rules as a preset ([`interpolate_object`]). Out-of-range values are
 /// clamped through the control specs, as every merge does ([`DevelopSettings::merged`]). At 0 %
@@ -248,7 +260,7 @@ const REPAIR_KEYS: [&str; 3] = ["masks", "spots", "red_eye"];
 /// photo's current value, edits included. Pixel repairs compose on the photo's own values, as they
 /// always have.
 fn compose_named(current: &DevelopSettings, original: &DevelopSettings, settings: &Value, amount: f64) -> DevelopSettings {
-    let settings = &*state_blending(settings, current.process.process());
+    let settings = &*state_bw_mix(state_blending(settings, current.process.process()), current);
     // At 100 % the preset's own values apply as they are, and `original` is not read. The presets
     // panel calls this for every visible row on every frame, so the scaling base is built below only.
     if (amount - 1.0).abs() < 1e-9 {
@@ -507,6 +519,30 @@ mod tests {
         assert_eq!(blending(none, &new, 1.0), 50.0, "no wheel is coloured");
         assert_eq!(blending(json!({"midtones": {"lum": -5.0}}), &new, 1.0), 100.0);
         assert_eq!(apply_partial(&new, &json!({"grading": {"shadows": {"sat": 20.0}}}), 1.0).grading.blending, 50.0, "a paste or a slider");
+    }
+
+    /// BW1: a photo that takes Camera Raw's B&W mix stops doing so with a preset or a paste made without it, and a photo that
+    /// does not takes it from none; what states it carries it. It is not written while it is off.
+    #[test]
+    fn a_bw_mix_that_does_not_ask_for_camera_raws_switches_it_off() {
+        let mut asked = DevelopSettings { treatment: crate::Treatment::Bw, ..Default::default() };
+        (asked.bw_mix.camera_raw, asked.bw_mix.red) = (true, 10.0);
+        let plain = DevelopSettings::default();
+        assert!(plain.to_json()["bw_mix"].get("camera_raw").is_none());
+        assert_eq!(asked.to_json()["bw_mix"]["camera_raw"], json!(true));
+        let apply = |settings: Value, s: &DevelopSettings| {
+            let id = String::from("p");
+            Preset { name: id.clone(), id, group: String::new(), settings, favorite: false, builtin: false }.apply(s, 1.0).bw_mix
+        };
+        let mix = json!({"bw_mix": {"red": -20.0, "green": 5.0}});
+        assert_eq!((apply(mix.clone(), &asked).camera_raw, apply(mix.clone(), &asked).red), (false, -20.0));
+        assert!(!apply(mix, &plain).camera_raw);
+        assert!(apply(json!({"light": {"contrast": 10.0}}), &asked).camera_raw, "a preset without a mix leaves it");
+        assert!(apply(json!({"bw_mix": {"red": 5.0, "camera_raw": true}}), &plain).camera_raw);
+        assert!(asked.merged(&json!({"bw_mix": {"red": 5.0}})).unwrap().bw_mix.camera_raw, "a slider leaves it");
+        let copied = |s: &DevelopSettings| extract_groups(s, &[SettingsGroup::ColorMixer]);
+        assert!(apply_partial(&plain, &copied(&asked), 1.0).bw_mix.camera_raw);
+        assert!(!apply_partial(&asked, &copied(&plain), 1.0).bw_mix.camera_raw);
     }
 
     /// Copying the Channel Mixer group carries the channel mixer, and pasting an untouched one resets a mixed photo,

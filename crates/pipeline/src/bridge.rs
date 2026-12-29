@@ -368,6 +368,8 @@ pub fn apply_craft_profile_fields(dst: &mut lc::DevelopSettings, src: &DevelopSe
         blue: src.bw_mix.blue,
         purple: src.bw_mix.purple,
         magenta: src.bw_mix.magenta,
+        // (the fork's own: the shared settings type has no field for it)
+        camera_raw: dst.bw_mix.camera_raw,
     };
     dst.grading = lc::ColorGrading {
         shadows: from_craft_wheel(src.grading.shadows),

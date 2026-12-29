@@ -84,6 +84,8 @@ fn older_processes_and_black_and_white_keep_their_matrix() {
     let mut mono = on(Process::V1012);
     mono.profile.id = "lc.mono".into();
     assert_eq!(calibration_matrix_for(&mono), old, "a monochrome profile");
+    mono.bw_mix.camera_raw = true;
+    assert_eq!(calibration_matrix_for(&mono), matrix(&TEST_A), "a mix that is Camera Raw's takes its Calibration too");
 
     // the section's eye and the channel mixer work as before
     let mut s = on(Process::V1012);
