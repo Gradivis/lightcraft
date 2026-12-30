@@ -45,7 +45,7 @@ Calibration leaves, so another matrix would change finished black and white look
   - `w = max(-0.006 + 0.254 f, 0.004)`
 
 - **Fit.** Vignettes on a flat grey frame of 3:2: -10, -50 and -100 at Midpoint 50 and Feather 50, -50 at 20 / 50 and at
-  50 / 10, and a single softer one that places everything past Feather 50. At eleven distances each, 0.05 stops are left at
+  50 / 10, and a single softer one that places everything past Feather 50 (its settings are not listed here). At eleven distances each, 0.05 stops are left at
   most up to Amount -50 and 2.5 % at -100. The constants are a least squares fit to all of them at once.
 - **Not measured.** Amounts, Midpoints and Feathers in between, other shapes than 3:2, Roundness (V1011's idea of it, from the
   ellipse), Highlights (spares scene light from 0.2 to 2.5 stops over grey), Color Priority (as Highlight Priority without
@@ -60,7 +60,8 @@ Calibration leaves, so another matrix would change finished black and white look
 - **The choice.** A mix is judged by eye on the greys it was made on, and Camera Raw's reads the same numbers up to four times as
   strongly. So the process alone does not change one: without the choice V1012 renders black and white as V1011 to the bit, with
   its Calibration. A preset with a mix that does not state the choice switches it off on a photo that has it on. The choice is not
-  written while it is off, and importing Camera Raw's settings does not set it.
+  written while it is off. Importing a photo's Camera Raw settings switches it neither on nor off; a
+  Camera Raw preset file with a mix is a preset that does not state it.
 - **What it is.** On scene light, before the tone curve, with `P` in linear ProPhoto RGB:
   `grey = 0.286 R + 0.650 G + 0.064 B`. The bands are the colour mixer's ([colour-mixer.md](colour-mixer.md)): the hue of `P`, a
   smoothstep from centre to centre. With `d` the highest channel less the lowest and `a` the amount, a raised band adds `k a d`
@@ -77,6 +78,13 @@ Calibration leaves, so another matrix would change finished black and white look
 - **Not measured.** Other amounts than 50 (taken as proportional), two bands together, a mix with Calibration. Masks' Hue and
   Saturation do not reach this mix; they do reach the other one.
 - **Auto B&W Mix** still suggests amounts for the other mix, so they are strong on this one.
+- **Built-in B&W profiles** (`lc.bw.*`) keep their own band amounts, on top of the photo's. They were tuned for the other mix, so with
+  the choice on they come out stronger.
+- **Point Color.** The picker compares colours, as for any photo, while the render with the choice on compares greys, so a picked
+  sample may not find what it was picked on.
+- **Open: dragging on the photo.** With the choice on, the B&W Mix drag still reads its bands after Vibrance, Saturation and a mask's
+  Hue, not from the scene light this mix weighs. So Hue and Saturation can change which bands move, and at Saturation -100 the drag
+  moves none. The sliders and the render are not affected.
 
 ## Tests
 

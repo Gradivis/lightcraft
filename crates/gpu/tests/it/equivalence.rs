@@ -1189,6 +1189,16 @@ fn bw1_mix_matches_on_both() {
             check(&format!("{name}, with other tools"), &src, &info, &s, &req);
         }
     }
+    // next to black, down to the smallest numbers there are, under a grey strip (a frame with no light at all counts as failed)
+    let faint = Arc::new(Rgb32f::from_fn(360, 240, |x, y| {
+        let v = f32::from_bits(1) * 2f32.powi(y as i32 / 4);
+        std::array::from_fn(|c| if y >= 200 { 0.2 } else { v * f32::from(c == x % 3) })
+    }));
+    for mix in [Default::default(), some, ends] {
+        let bw_mix = lightcraft_develop::BwMix { camera_raw: true, ..mix };
+        let s = DevelopSettings { process: Process::V1012.version(), treatment: Treatment::Bw, bw_mix, ..Default::default() };
+        check("bw1, the faintest light", &faint, &info, &s, &req);
+    }
 }
 
 /// VIG1 (LightTable fork process V1012, temporary): a darkening vignette is the same on the GPU at every shape, in a crop's and a

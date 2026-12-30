@@ -540,6 +540,8 @@ mod tests {
         assert!(apply(json!({"light": {"contrast": 10.0}}), &asked).camera_raw, "a preset without a mix leaves it");
         assert!(apply(json!({"bw_mix": {"red": 5.0, "camera_raw": true}}), &plain).camera_raw);
         assert!(asked.merged(&json!({"bw_mix": {"red": 5.0}})).unwrap().bw_mix.camera_raw, "a slider leaves it");
+        let imported = |s: &DevelopSettings| apply_partial(s, &json!({"bw_mix": {"red": 5.0}}), 1.0).bw_mix.camera_raw;
+        assert!(imported(&asked) && !imported(&plain), "a photo's own Camera Raw settings leave it as it is");
         let copied = |s: &DevelopSettings| extract_groups(s, &[SettingsGroup::ColorMixer]);
         assert!(apply_partial(&plain, &copied(&asked), 1.0).bw_mix.camera_raw);
         assert!(!apply_partial(&asked, &copied(&plain), 1.0).bw_mix.camera_raw);

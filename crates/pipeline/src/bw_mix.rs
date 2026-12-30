@@ -45,7 +45,8 @@ impl BwMixer {
         let grey = CHANNELS[0] * p[0] + CHANNELS[1] * p[1] + CHANNELS[2] * p[2];
         let (hi, lo) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2]));
         let apart = hi - lo;
-        if !(hi > 0.0 && apart > 1e-6 * hi) {
+        // (next to 0 the grey rounds to 0 before the highest channel does, and 0 / 0 is no number)
+        if !(hi > 1e-30 && apart > 1e-6 * hi) {
             return [grey; 3];
         }
         let weights = crate::hsl_mixer::weights(crate::hsl_mixer::hue(p, hi, apart));

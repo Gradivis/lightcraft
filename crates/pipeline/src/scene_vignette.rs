@@ -23,7 +23,7 @@ const FEATHER_ABOVE: (f32, f32) = (0.567, 0.336);
 const CORNER: f32 = std::f32::consts::SQRT_2;
 /// The deepest, so the gain stays over 0 (about 13 stops).
 pub const DEEPEST: f32 = 0.995;
-/// Highlights protects scene luminances from the first to the second (stops over grey), about 0.4 to 1 on the display.
+/// Highlights protects scene luminances between these two values (stops over grey), about 0.4 to 1 on the display.
 pub const PROTECTED_EV: (f32, f32) = (0.2, 2.5);
 /// The largest exponent (WGSL leaves an overflow open).
 pub const EXPONENT_MAX: f32 = 60.0;

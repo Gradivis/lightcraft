@@ -635,7 +635,7 @@ fn scene_bw(rgb: vec3<f32>) -> vec3<f32> {
     let grey = pf(F_BWCR_Y) * p.x + pf(F_BWCR_Y + 1u) * p.y + pf(F_BWCR_Y + 2u) * p.z;
     let hi = max(p.x, max(p.y, p.z));
     let apart = hi - min(p.x, min(p.y, p.z));
-    if (!(hi > 0.0 && apart > 1e-6 * hi)) {
+    if (!(hi > 1e-30 && apart > 1e-6 * hi)) {
         return vec3<f32>(grey);
     }
     let h = pro_hue(p, hi, apart);

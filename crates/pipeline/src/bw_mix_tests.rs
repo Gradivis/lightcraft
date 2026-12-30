@@ -59,6 +59,21 @@ fn greys_stay_and_nothing_breaks() {
     }
 }
 
+/// A channel so near 0 that its share of the grey rounds to 0 gives black, not 0 / 0.
+#[test]
+fn the_faintest_light_is_a_number() {
+    for mix in [[0.0; 8], TEST_A, [-100.0; 8], [100.0; 8]] {
+        // (the colour as it reaches the mix: the conversion's rounding would hide which channel is left)
+        let m = BwMixer { to_pro: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], ..BwMixer::new(&bands(mix)) };
+        for v in [f32::from_bits(1), f32::from_bits(5), 1e-40, 1e-31, 1e-29, 1e-20] {
+            for c in [[v, 0.0, 0.0], [0.0, v, 0.0], [0.0, 0.0, v]] {
+                let got = m.apply(c);
+                assert!(got.iter().all(|g| *g >= 0.0 && *g <= 4.0 * v), "{mix:?}, {c:?}: {got:?}");
+            }
+        }
+    }
+}
+
 /// No hard steps: along the hues, saturations and levels a grey moves by a few times what the colour does, and by 17 times where
 /// two neighbouring bands are at opposite ends. That holds next to black too, so the mix does not blow up noise there.
 #[test]
